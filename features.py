@@ -774,7 +774,27 @@ def api_saves_backups():
     return jsonify({"ok": True, "backups": _list_backups(request.args.get("id") or None)})
 
 
+# One save operation at a time: a backup taken while a restore is rewriting
+# the same save would mix old and new files and still look complete.
+SAVE_LOCK = threading.Lock()
+
+
+def _save_exclusive(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*a, **k):
+        if not SAVE_LOCK.acquire(timeout=5):
+            return err("another save backup or restore is running (maybe the automatic one). Try again in a minute.", 409)
+        try:
+            return fn(*a, **k)
+        finally:
+            SAVE_LOCK.release()
+    return wrapper
+
+
 @bp.post("/api/saves/backup")
+@_save_exclusive
 def api_saves_backup():
     data = request.get_json(force=True, silent=True) or {}
     gid, uid = str(data.get("id", "")), str(data.get("uid", ""))
@@ -821,6 +841,7 @@ def api_saves_delete():
 
 
 @bp.post("/api/saves/restore")
+@_save_exclusive
 def api_saves_restore():
     """Put a backup back on the console. Backs up the current saves first."""
     data = request.get_json(force=True, silent=True) or {}
@@ -1464,7 +1485,13 @@ class AutoBackup:
                 if time.time() >= deadline:
                     raise RuntimeError("FTP isn't answering (is GoldHEN's FTP on?)")
                 time.sleep(5)
-            _c, ftp = open_ftp("ps4")
+            if not SAVE_LOCK.acquire(timeout=600):      # wait for a running restore/backup
+                raise RuntimeError("a save restore was still running")
+            try:
+                _c, ftp = open_ftp("ps4")
+            except Exception:
+                SAVE_LOCK.release()
+                raise
             done = failed = 0
             try:
                 users = _usernames(ftp)
@@ -1488,6 +1515,7 @@ class AutoBackup:
                             self.status["results"].append({"id": gid, "user": name, "ok": False, "error": str(e)})
             finally:
                 ftp_quit(ftp)
+                SAVE_LOCK.release()
             msg = f"{done} backup{'s' if done != 1 else ''} made" + (f", {failed} failed" if failed else "")
             log_event("save", f"automatic save backup ({reason}): {msg}", ok=not failed)
             self.status["last_result"] = msg
@@ -1639,6 +1667,11 @@ def api_media_thumb():
     cache = DATA / "cache" / "thumbs"
     cache.mkdir(parents=True, exist_ok=True)
     p = cache / (uuid.uuid5(uuid.NAMESPACE_URL, path).hex + ".jpg")
+    none = p.with_suffix(".none")               # remembered "the console has no thumbnail"
+    if none.exists():
+        if time.time() - none.stat().st_mtime < 600:
+            return err("no thumbnail", 404)
+        none.unlink(missing_ok=True)
     if not p.exists():
         with _thumb_lock:
             if not p.exists():
@@ -1652,6 +1685,7 @@ def api_media_thumb():
                     tmp.write_bytes(blob)
                     tmp.replace(p)
                 except ftplib.error_perm:
+                    none.touch()                # don't ask the console again for 10 minutes
                     return err("no thumbnail", 404)
                 except ftplib.all_errors as e:
                     return err(f"thumbnail not loaded: {e}", 502)

@@ -99,6 +99,8 @@ class _Handler(BaseHTTPRequestHandler):
             return 0, size - 1, False
         if m[1] == "":                     # last N bytes
             n = int(m[2])
+            if n == 0:
+                return None
             return max(0, size - n), size - 1, True
         start, end = int(m[1]), int(m[2]) if m[2] else size - 1
         if start >= size or end < start:
@@ -254,17 +256,33 @@ def api_rpi_progress():
         tid = int(request.args.get("task_id", ""))
     except ValueError:
         return F.err("bad task id")
+    t = TASKS.get(tid, {})
+    problem = None
     try:
         d = rpi_call(_console(), "/api/get_task_progress", {"task_id": tid})
+        if d.get("status") != "success":
+            problem = f"the installer said: {rpi_error(d)}"
     except Exception as e:
-        return F.err(f"couldn't reach the installer: {e}", 502)
-    if d.get("status") != "success":
-        return F.err(f"the installer said: {rpi_error(d)}", 502)
+        problem = f"couldn't reach the installer: {e}"
+    if problem:
+        last = t.get("last") or {}
+        if last.get("total") and last.get("done", 0) >= last["total"]:
+            # all data was transferred and the task is gone now: it finished
+            d = {"length_total": last["total"], "transferred_total": last["total"], "error": 0}
+        else:
+            t["fails"] = t.get("fails", 0) + 1
+            if t["fails"] < 3:                    # busy installing: try again
+                return jsonify({"ok": False, "retry": True, "error": problem})
+            with _lock:                           # give up: stop serving the file
+                SHARES.pop(t.get("token"), None)
+            _expire()
+            return F.err(problem, 502)
+    t["fails"] = 0
     total = int(d.get("length_total") or d.get("length") or 0)
     got = int(d.get("transferred_total") or d.get("transferred") or 0)
+    t["last"] = {"total": total, "done": got}
     err_code = int(d.get("error") or 0)
     finished = total > 0 and got >= total and not err_code
-    t = TASKS.get(tid, {})
     if finished or err_code:
         with _lock:
             SHARES.pop(t.get("token"), None)

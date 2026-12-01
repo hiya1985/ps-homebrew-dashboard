@@ -313,7 +313,7 @@ def test_inline_only_for_media(client, base, monkeypatch):
     class FTP:
         def voidcmd(self, c): pass
         def size(self, p): return 3
-        def transfercmd(self, c): return NS(recv=lambda n, d=[b"abc"]: d.pop() if d else b"", close=lambda: None)
+        def transfercmd(self, c, rest=None): return NS(recv=lambda n, d=[b"abc"]: d.pop() if d else b"", close=lambda: None)
         def voidresp(self): pass
         def quit(self): pass
         def close(self): pass
@@ -567,6 +567,77 @@ def test_phone_cross_origin_post_blocked(lan, base):
     phone.post("/api/pair", base_url=url, json={"code": code})
     r = phone.post("/api/config", base_url=url, json={}, headers={"Origin": "http://evil.example"})
     assert r.status_code == 403
+
+
+# ---------------------------------------------------------------- v1.3.0 review fixes
+def test_download_byte_ranges(client, base, monkeypatch):
+    data = bytes(range(256)) * 4
+    class FTP:
+        def voidcmd(self, c): pass
+        def size(self, p): return len(data)
+        def transfercmd(self, c, rest=None):
+            buf = [data[rest or 0:]]
+            return NS(recv=lambda n: (lambda b: (buf.__setitem__(0, b[n:]), b[:n])[1])(buf[0]), close=lambda: None)
+        def voidresp(self): pass
+        def quit(self): pass
+        def close(self): pass
+    monkeypatch.setattr(A, "ftp_connect", lambda c: FTP())
+    r = client.get("/api/ftp/download?target=ps4&path=/x/clip.mp4", base_url=base, headers={"Range": "bytes=100-199"})
+    assert r.status_code == 206 and r.data == data[100:200] and r.headers["Content-Range"] == f"bytes 100-199/{len(data)}"
+    r = client.get("/api/ftp/download?target=ps4&path=/x/clip.mp4", base_url=base, headers={"Range": "bytes=1000-"})
+    assert r.status_code == 206 and r.data == data[1000:]
+    r = client.get("/api/ftp/download?target=ps4&path=/x/clip.mp4", base_url=base, headers={"Range": "bytes=5000-"})
+    assert r.status_code == 416
+    r = client.get("/api/ftp/download?target=ps4&path=/x/clip.mp4", base_url=base)
+    assert r.status_code == 200 and r.data == data and r.headers["Accept-Ranges"] == "bytes"
+
+
+def test_save_restore_and_backup_dont_overlap(client, base):
+    F.SAVE_LOCK.acquire()
+    try:
+        r = client.post("/api/saves/backup", base_url=base, json={"id": "CUSA00001", "uid": "10000001"})
+        assert r.status_code == 409 and "another save" in r.get_json()["error"]
+    finally:
+        F.SAVE_LOCK.release()
+
+
+def test_cheat_apply_asks_when_game_unknown(client, base, monkeypatch, fake_maps):
+    import io
+    import pointers as P
+    fid = client.post("/api/cheatfiles/import", base_url=base,
+                      data={"file": (io.BytesIO(GOLDHEN_JSON.encode()), "c.json")}).get_json()["id"]
+    ps4 = FakePS4("eboot.bin", "")                                     # title ID couldn't be read
+    monkeypatch.setattr(P, "_new_ps4", lambda: ps4)
+    r = client.post("/api/cheatfiles/apply", base_url=base, json={"id": fid, "mod": 0, "on": True, "pid": 5})
+    assert r.status_code == 409 and r.get_json()["need_confirm"] == "title" and not ps4.writes
+    client.post("/api/cheatfiles/delete", base_url=base, json={"id": fid})
+
+
+def test_missing_thumbnail_is_remembered(client, base, monkeypatch):
+    calls = []
+    def no_thumb(target):
+        calls.append(1)
+        class FTP: pass
+        return {}, FTP()
+    monkeypatch.setattr(F, "open_ftp", no_thumb)
+    monkeypatch.setattr(F, "ftp_read_all", lambda ftp, p: (_ for _ in ()).throw(F.ftplib.error_perm("550 no")))
+    monkeypatch.setattr(F, "ftp_quit", lambda ftp: None)
+    path = "/user/av_contents/thumbnails/video/NPXS20001/CUSA00001/abc/x.mp4.jpg"
+    for _ in range(3):
+        assert client.get(f"/api/media/thumb?path={path}", base_url=base).status_code == 404
+    assert len(calls) == 1
+
+
+def test_rpi_progress_retries_then_finishes(client, base, monkeypatch):
+    import remoteinstall as R
+    R.TASKS[42] = {"name": "x.pkg", "token": "t", "started": 0, "last": {"total": 100, "done": 50}}
+    monkeypatch.setattr(R, "rpi_call", lambda *a, **k: (_ for _ in ()).throw(OSError("timed out")))
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "127.0.0.1"}})
+    r = client.get("/api/rpi/progress?task_id=42", base_url=base).get_json()
+    assert not r["ok"] and r["retry"]                                    # one slow reply: keep polling
+    R.TASKS[42]["last"] = {"total": 100, "done": 100}                     # everything was transferred
+    r = client.get("/api/rpi/progress?task_id=42", base_url=base).get_json()
+    assert r["ok"] and r["finished"]
 
 
 def test_pointer_chain_parsing():

@@ -751,17 +751,30 @@ def api_ftp_download():
             size = ftp.size(path)
         except ftplib.all_errors:
             size = None
-        conn = ftp.transfercmd(f"RETR {path}")
+        # byte ranges (video seeking; iPhones need them to play video at all)
+        start, end = 0, (size - 1 if size else None)
+        rng = re.fullmatch(r"bytes=(\d+)-(\d*)", request.headers.get("Range", "").strip())
+        partial = bool(rng and size)
+        if partial:
+            start = int(rng[1])
+            end = min(int(rng[2]) if rng[2] else size - 1, size - 1)
+            if start >= size or end < start:
+                ftp.close()
+                return app.response_class(status=416, headers={"Content-Range": f"bytes */{size}"})
+        conn = ftp.transfercmd(f"RETR {path}", rest=start or None)
     except Exception as e:
         ftp.close()
         return err(f"download failed: {e}", 404 if isinstance(e, ftplib.error_perm) else 502)
 
     def stream():
+        left = (end - start + 1) if end is not None else None
         try:
-            while True:
-                chunk = conn.recv(1024 * 1024)
+            while left is None or left > 0:
+                chunk = conn.recv(1024 * 1024 if left is None else min(1024 * 1024, left))
                 if not chunk:
                     break
+                if left is not None:
+                    left -= len(chunk)
                 yield chunk
         finally:
             conn.close()
@@ -781,8 +794,12 @@ def api_ftp_download():
     headers = {"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(name)}",
                "Content-Security-Policy": "sandbox; default-src 'none'"}
     if size is not None:
-        headers["Content-Length"] = str(size)
-    resp = app.response_class(stream(), mimetype=mime if inline else "application/octet-stream", headers=headers)
+        headers["Content-Length"] = str(end - start + 1)
+        headers["Accept-Ranges"] = "bytes"
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    resp = app.response_class(stream(), status=206 if partial else 200,
+                              mimetype=mime if inline else "application/octet-stream", headers=headers)
     resp.call_on_close(ftp.close)       # browser gave up before/while streaming
     return resp
 

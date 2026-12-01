@@ -242,10 +242,13 @@ def api_cheatfiles_apply():
         p = pointers._new_ps4()
         F._pinfo_cache.pop(pid, None)          # the game check must be current
         info = await F._proc_info(p, pid)
-        if d.get("title_id") and info.get("title_id") and info["title_id"] != d["title_id"] and not data.get("allow_title"):
+        if d.get("title_id") and info.get("title_id") != d["title_id"] and not data.get("allow_title"):
+            running = info.get("title_id") or ""
             return {"ok": False, "need_confirm": "title",
-                    "error": f"PID {pid} is {info['title_id']}, but this cheat file is for {d['title_id']}. "
-                             "Patching a different game will crash it."}
+                    "error": (f"PID {pid} is {running}, but this cheat file is for {d['title_id']}. "
+                              if running else
+                              f"Couldn't read which game PID {pid} is, and this cheat file is for {d['title_id']}. ")
+                             + "Patching a different game will crash it."}
         base = await _module_base(p, pid, d.get("process") or "eboot.bin")
         if base is None:
             return {"ok": False, "error": f"PID {pid} has no '{d.get('process')}' loaded. Is the game running?"}

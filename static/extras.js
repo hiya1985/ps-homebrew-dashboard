@@ -197,6 +197,7 @@ async function rpiPoll(){
   if(RPI_TASK == null) return;
   const r = await api("/api/rpi/progress?task_id="+RPI_TASK);
   if(RPI_TASK == null) return;
+  if(!r.ok && r.retry){ RPI_TIMER = setTimeout(rpiPoll, 3000); return; }   // the console is busy: ask again
   if(!r.ok){ $("pkgUpInfo").textContent = "error: "+r.error; RPI_TASK = null; return; }
   $("pkgUpBar").style.width = (r.total ? r.done/r.total*100 : r.preparing).toFixed(1)+"%";
   if(r.error){ $("pkgUpInfo").textContent = "the console reported error "+r.error; RPI_TASK = null; return; }
