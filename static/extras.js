@@ -430,6 +430,59 @@ async function refindCheat(id, btn){
   loadCheats(true);
 }
 
+// ============================================================ CHEAT FILES
+let CF = [], CF_STATE = {};
+async function cfLoad(){
+  const r = await api("/api/cheatfiles"); if(!r.ok) return;
+  const keep = $("cfSelect").value; CF = r.files;
+  $("cfSelect").innerHTML = CF.map(f => `<option value="${H(f.id)}">${H(f.title || f.title_id || f.source)} ${H(f.title_id)} v${H(f.version || "?")}</option>`).join("")
+    || "<option value=''>no cheat files yet</option>";
+  if(CF.some(f => f.id === keep)) $("cfSelect").value = keep;
+  cfRender();
+}
+function cfRender(){
+  const f = CF.find(x => x.id === $("cfSelect").value);
+  if(!f){ $("cfInfo").textContent = ""; $("cfRows").innerHTML = ""; return; }
+  $("cfInfo").textContent = `${f.title || "?"} · ${f.title_id || "?"} v${f.version || "?"} · ${f.process} · ${f.mods.length} cheat${f.mods.length==1?"":"s"}`
+    + (f.credits && f.credits.length ? " · by " + f.credits.join(", ") : "") + ` · from ${f.source}`;
+  $("cfRows").innerHTML = f.mods.map((m, i) => { const st = CF_STATE[f.id + ":" + i];
+    return `<tr><td>${H(m.name)} <span class="muted">${m.patches} patch${m.patches==1?"":"es"}</span>${st ? ` <span class="badge ${st === "on" ? "ok" : ""}">${st}</span>` : ""}</td>
+    <td style="white-space:nowrap"><button class="act mini" onclick="cfApply(${i},true,this)">On</button> <button class="ghost mini" onclick="cfApply(${i},false,this)">Off</button></td></tr>`; }).join("");
+}
+async function cfImport(){
+  const file = $("cfFile").files[0]; if(!file){ $("cfLog").textContent = "pick a .json, .shn or .cht file"; return; }
+  const fd = new FormData(); fd.append("file", file); fd.append("pid", $("cfPid").value.trim() || $("memPid").value.trim());
+  const r = await api("/api/cheatfiles/import", {method:"POST", body:fd});
+  if(!r.ok){ $("cfLog").textContent = "error: "+r.error; return; }
+  if(r.kind === "saved"){ $("cfLog").textContent = r.message; loadCheats(true); return; }
+  $("cfLog").textContent = `imported ${r.mods} cheat${r.mods==1?"":"s"}` + (r.skipped ? ` (${r.skipped} skipped: unsupported format)` : "");
+  await cfLoad(); $("cfSelect").value = r.id; cfRender();
+}
+async function cfDelete(){
+  const id = $("cfSelect").value; if(!id || !confirm("Remove this cheat file from the dashboard?")) return;
+  await postJSON("/api/cheatfiles/delete", {id}); cfLoad();
+}
+async function cfApply(i, on, btn){
+  const id = $("cfSelect").value, pid = $("cfPid").value.trim() || $("memPid").value.trim();
+  if(!/^\d+$/.test(pid)){ $("cfLog").textContent = "put the game's PID in (Process list → use PID on eboot.bin)"; return; }
+  if(!editAcked()){ $("editWarn").scrollIntoView({behavior:"smooth", block:"center"}); $("editWarn").classList.remove("ack");
+    $("cfLog").textContent = "read the memory editor warning and tick “I understand” first"; return; }
+  $("cfPid").value = pid; btn.disabled = true;
+  let body = {id, mod:i, on, pid}, r;
+  try{
+    r = await postJSON("/api/cheatfiles/apply", body);
+    for(let k = 0; k < 3 && !r.ok && r.need_confirm; k++){
+      if(!confirm(r.error+"\n\nContinue anyway?")){ r = {ok:false, error:"cancelled"}; break; }
+      body = {...body, ["allow_" + r.need_confirm]: true};
+      r = await postJSON("/api/cheatfiles/apply", body);
+    }
+  }finally{ btn.disabled = false; }
+  const f = CF.find(x => x.id === id), name = f ? f.mods[i].name : "cheat";
+  if(r.ok){ CF_STATE[id + ":" + i] = on ? "on" : "off"; $("cfLog").textContent = `${name}: ${on ? "on" : "off"} (${r.applied} patch${r.applied==1?"":"es"} written)`; }
+  else $("cfLog").textContent = "error: " + r.error + (r.applied ? ` (${r.applied} patch${r.applied==1?"":"es"} were already written; see Write history to undo)` : "");
+  cfRender(); loadWrites();
+}
+
 // ============================================================ AUTOMATIC SAVE BACKUPS
 let AB = null, AB_TIMER = null;
 async function loadAutoBackup(){
@@ -600,7 +653,7 @@ async function sendNotify(msg){
 $("notifyText").addEventListener("keydown", e => { if(e.key === "Enter") sendNotify(); });
 // the old prompt() button now uses the card
 window.notifyPrompt = () => { $("notifyText").scrollIntoView({behavior:"smooth", block:"center"}); $("notifyText").focus(); };
-window.view_debug = () => loadNotifyLog();
+window.view_debug = () => { loadNotifyLog(); cfLoad(); };
 
 // ============================================================ HEX VIEW UPGRADES
 let LAST_BYTES = null, LAST_ADDR = null, CUR_BYTES = null, CUR_ADDR = null, MEM_TIMER = null;

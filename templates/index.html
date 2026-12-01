@@ -451,6 +451,23 @@
         <div class="muted" id="ptrStatus"></div>
         <div style="max-height:320px;overflow:auto"><table><thead><tr><th>Path</th><th></th></tr></thead><tbody id="ptrRows"></tbody></table></div>
       </div>
+
+      <div class="card">
+        <h2>Cheat files <span class="muted">GoldHEN .json / .shn · PS4 Cheater .cht · offline play only</span></h2>
+        <p class="muted" style="margin-top:-6px">Load a cheat file for the game you're running, put its PID in, and turn cheats on or off.
+          Every patch goes through the same checks as the editor (you'll be asked before code is changed) and lands in Write history, so Undo works.
+          .cht addresses are from the session they were saved in, so they go to Saved addresses for you to check.</p>
+        <div class="row">
+          <input type="file" id="cfFile" accept=".json,.shn,.cht">
+          <button class="act" onclick="cfImport()">Import</button>
+          <label style="min-width:auto">PID</label><input type="text" id="cfPid" style="min-width:0;width:70px" inputmode="numeric" placeholder="game">
+          <select id="cfSelect" onchange="cfRender()"></select>
+          <button class="ghost danger mini" onclick="cfDelete()">Remove file</button>
+        </div>
+        <div class="muted" id="cfInfo"></div>
+        <table><tbody id="cfRows"></tbody></table>
+        <div class="log" id="cfLog"></div>
+      </div>
       <div class="card">
         <h2>Notifications</h2>
         <div class="row">
@@ -980,6 +997,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=20"></script>
+<script src="/static/extras.js?v=21"></script>
 </body>
 </html>

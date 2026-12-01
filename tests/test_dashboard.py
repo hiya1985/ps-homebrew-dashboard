@@ -386,6 +386,68 @@ def test_pointer_search_and_resolve():
         F.C.map_name = monkey_name
 
 
+GOLDHEN_JSON = json.dumps({"name": "Test Game", "id": "CUSA00002", "version": "01.00", "process": "eboot.bin",
+    "mods": [{"name": "Godmode", "type": "checkbox", "memory": [{"offset": "668DA3", "on": "90909090", "off": "C5FA1100"}]},
+             {"name": "Broken", "type": "checkbox", "memory": [{"offset": "10", "on": "9090", "off": "C5"}]}],
+    "credits": ["someone"]})
+SHN = """<Trainer Game="Test Game" Moder="someone" Cusa="CUSA00002" Version="01.00" Process="eboot.bin">
+  <Cheat Text="Inf ammo"><Cheatline><Offset>1A2B</Offset><Section>0</Section>
+    <ValueOn>90-90</ValueOn><ValueOff>C5-FA</ValueOff></Cheatline></Cheat>
+  <Cheat Text="Other module"><Cheatline><Offset>10</Offset><Section>3</Section>
+    <ValueOn>90</ValueOn><ValueOff>C5</ValueOff></Cheatline></Cheat>
+</Trainer>"""
+CHT = "1.5|eboot.bin|ID:CUSA99999|VER:09.99|FM:672\n" \
+      "data|2|ABCDE|4 bytes|999|0|Gold|30ABCDE\n" \
+      "simple pointer|pointer|@1_2_3+4|data|4 bytes|1|0|ptr|\n"
+
+
+def test_cheat_file_parsers():
+    import cheatfiles as CF
+    d = CF.parse_goldhen_json(GOLDHEN_JSON)
+    assert d["title_id"] == "CUSA00002" and len(d["mods"]) == 1 and d["skipped"] == 1     # on/off length mismatch skipped
+    assert d["mods"][0]["patches"] == [{"offset": 0x668DA3, "on": "90909090", "off": "C5FA1100"}]
+    s = CF.parse_shn(SHN)
+    assert [m["name"] for m in s["mods"]] == ["Inf ammo"] and s["skipped"] == 1           # non-main section skipped
+    assert s["mods"][0]["patches"][0] == {"offset": 0x1A2B, "on": "9090", "off": "C5FA"}
+    meta, entries, skipped = CF.parse_cht(CHT)
+    assert meta["title_id"] == "CUSA99999" and skipped == 1
+    assert entries == [{"label": "Gold", "addr": "0x30ABCDE", "type": "u32", "value": "999"}]
+    for bad in ('{"mods": "x"}', "[]"):
+        with pytest.raises(ValueError):
+            CF.parse_goldhen_json(bad)
+
+
+def test_cheat_file_import_and_wrong_game(client, base, monkeypatch, fake_maps):
+    import io
+    import cheatfiles as CF
+    import pointers as P
+    r = client.post("/api/cheatfiles/import", base_url=base,
+                    data={"file": (io.BytesIO(GOLDHEN_JSON.encode()), "CUSA00002_01.00.json")}).get_json()
+    assert r["ok"] and r["mods"] == 1
+    fid = r["id"]
+    assert client.get("/api/cheatfiles", base_url=base).get_json()["files"][0]["id"] == fid
+
+    class Game(FakePS4):
+        async def get_process_maps(self, pid):
+            return [NS(start=0x400000, end=0x1400000, prot=5, name="eboot.bin")]
+        async def read_memory(self, pid, addr, n):                    # read-back sees the last write
+            return self.writes[-1][:n] if self.writes else b"\0" * n
+    ps4 = Game("eboot.bin", "CUSA11111")                                     # a different game is running
+    monkeypatch.setattr(P, "_new_ps4", lambda: ps4)
+    r = client.post("/api/cheatfiles/apply", base_url=base, json={"id": fid, "mod": 0, "on": True, "pid": 5})
+    assert r.status_code == 409 and r.get_json()["need_confirm"] == "title" and not ps4.writes
+    ps4.tid = "CUSA00002"                                                     # right game: patch is code -> asks
+    r = client.post("/api/cheatfiles/apply", base_url=base, json={"id": fid, "mod": 0, "on": True, "pid": 5})
+    assert r.status_code == 409 and r.get_json()["need_confirm"] == "code" and not ps4.writes
+    F._pinfo_cache.clear()
+    n_writes = len(F.WRITES)
+    r = client.post("/api/cheatfiles/apply", base_url=base,
+                    json={"id": fid, "mod": 0, "on": True, "pid": 5, "allow_code": True})
+    assert r.get_json()["ok"] and ps4.writes == [bytes.fromhex("90909090")]
+    assert len(F.WRITES) == n_writes + 1 and F.WRITES[-1]["addr"] == f"0x{0x400000 + 0x668DA3:X}"
+    client.post("/api/cheatfiles/delete", base_url=base, json={"id": fid})
+
+
 def test_pointer_chain_parsing():
     import pointers as P
     assert P.parse_chain({"module": "eboot.bin", "offset": "0x10", "offsets": ["0x8", 16]}) == \

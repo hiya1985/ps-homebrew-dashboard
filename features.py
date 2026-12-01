@@ -53,7 +53,9 @@ def init(app, ctx):
         (DATA / sub).mkdir(parents=True, exist_ok=True)
     app.register_blueprint(bp)
     import pointers                        # pointer scan (its own module; needs the helpers above)
+    import cheatfiles                      # GoldHEN / PS4 Cheater cheat files
     pointers.init(app)
+    cheatfiles.init(app)
     WATCH.start()
     # never resume freezes after a restart: PIDs change, and a stale PID could
     # point at a different process by now
