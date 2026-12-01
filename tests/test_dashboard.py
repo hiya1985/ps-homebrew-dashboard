@@ -755,3 +755,30 @@ def test_rpi_unknown_task_stops_polling(client, base):
     client.post("/api/config", base_url=base, json={"ps4": {"ip": "127.0.0.1"}})
     r = client.get("/api/rpi/progress?task_id=999", base_url=base)
     assert r.status_code == 404 and not r.get_json().get("retry")
+
+
+def test_hidden_page_survives_silence(monkeypatch):
+    import lifetime as L
+    L._reset()
+    L.heartbeat("phone", hidden=True)
+    L.heartbeat("pc")
+    now = time.time()
+    monkeypatch.setattr(L.time, "time", lambda: now + 200)          # 200 s of silence
+    assert L.open_pages() == 1                                      # the visible page is gone, the hidden one stays
+    monkeypatch.setattr(L.time, "time", lambda: now + 4000)
+    assert L.open_pages() == 0
+    L._reset()
+
+
+def test_background_busy_rules(monkeypatch):
+    import remoteinstall as R
+    R.SHARES.clear()
+    assert not A._background_busy()
+    R.SHARES["t"] = {"path": "x", "name": "x.pkg", "size": 1, "last": time.time(), "sent": 0}
+    assert A._background_busy()                                     # the console is fetching it
+    R.SHARES["t"]["last"] = time.time() - 600
+    assert not A._background_busy()                                 # nobody fetched it for 10 min
+    R.SHARES.clear()
+    F.FREEZER.items = [("c", 1, 16, b"\1")]
+    assert A._background_busy()                                     # frozen values need the dashboard
+    F.FREEZER.items = []

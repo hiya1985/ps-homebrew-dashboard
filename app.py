@@ -405,7 +405,7 @@ def index():
 @app.post("/api/heartbeat")
 def api_heartbeat():
     data = request.get_json(force=True, silent=True) or {}
-    lifetime.heartbeat(data.get("page", ""))
+    lifetime.heartbeat(data.get("page", ""), hidden=bool(data.get("hidden")))
     return jsonify({"ok": True})
 
 
@@ -427,7 +427,11 @@ def api_lifetime():
 def _background_busy():
     """A job that must finish even with no page open."""
     import remoteinstall
-    return bool(remoteinstall.SHARES) or features.AUTOBACKUP.status.get("running") or features.WATCH.busy
+    remoteinstall._expire()
+    # a package the console fetched from us in the last 5 minutes: still installing
+    serving = any(time.time() - s["last"] < 300 for s in list(remoteinstall.SHARES.values()))
+    return (serving or features.AUTOBACKUP.status.get("running") or features.WATCH.busy
+            or bool(features.FREEZER.items))      # frozen values stop if the dashboard stops
 
 
 # ----------------------------- phone access ----------------------------------

@@ -480,8 +480,13 @@ function heartbeat(){
       document.body.appendChild(b);
     });
 }
-heartbeat(); setInterval(heartbeat, 15000);
-document.addEventListener("visibilitychange", () => { if(!document.hidden) heartbeat(); });
+heartbeat(); setInterval(() => { if(!document.hidden) heartbeat(); }, 15000);
+document.addEventListener("visibilitychange", () => {
+  if(!document.hidden){ heartbeat(); return; }
+  // going to the background (phone locked, other tab): the browser may freeze this page,
+  // so tell the dashboard not to treat the silence as a closed page
+  try{ navigator.sendBeacon("/api/heartbeat", new Blob([JSON.stringify({page:PAGE_ID, hidden:true})], {type:"application/json"})); }catch(e){}
+});
 window.addEventListener("pagehide", () => {
   try{ navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({page:PAGE_ID})], {type:"application/json"})); }catch(e){}
 });

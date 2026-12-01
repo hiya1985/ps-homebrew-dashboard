@@ -16,17 +16,18 @@ import threading
 import time
 
 GRACE = 10              # seconds with no page before stopping (a reload is back well within this)
-STALE = 90              # a page silent this long is gone (crash, killed tab). Hidden tabs still
-                        # send a heartbeat at least once a minute, even when the browser throttles them.
+STALE = 90              # a visible page silent this long is gone (crash, killed tab)
+HIDDEN_STALE = 3600     # a hidden page (phone locked, tab asleep) may be frozen by the browser
+                        # for a long time without being closed: give it an hour
 
 _lock = threading.Lock()
-_pages = {}             # page id -> last heartbeat
+_pages = {}             # page id -> (last heartbeat, hidden)
 _state = {"seen": False, "empty_since": None, "inflight": 0, "stopping": False}
 
 
-def heartbeat(page_id):
+def heartbeat(page_id, hidden=False):
     with _lock:
-        _pages[str(page_id)[:40]] = time.time()
+        _pages[str(page_id)[:40]] = (time.time(), bool(hidden))
         _state["seen"] = True
         _state["empty_since"] = None
 
@@ -61,7 +62,7 @@ def open_requests():
 def open_pages():
     now = time.time()
     with _lock:
-        for k in [k for k, t in _pages.items() if now - t > STALE]:
+        for k in [k for k, (t, hid) in _pages.items() if now - t > (HIDDEN_STALE if hid else STALE)]:
             _pages.pop(k, None)
         return len(_pages)
 
