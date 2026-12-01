@@ -46,7 +46,7 @@ def init(app, ctx):
     for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
               "save_config", "parse_ls_line", "probe_port", "send_payload_blob",
               "map_name", "prot_str", "find_region", "run_async", "APP_DIR",
-              "VERSION", "REPO"):
+              "VERSION", "REPO", "atomic_write_json", "read_json"):
         setattr(C, k, ctx[k])
     DATA = Path(C.APP_DIR) / "data"
     for sub in ("payloads", "backups", "cache/icons"):
@@ -100,7 +100,7 @@ def _log_path():
 
 def read_log():
     try:
-        return json.loads(_log_path().read_text(encoding="utf-8"))
+        return C.read_json(_log_path(), [], expect=list)
     except Exception:
         return []
 
@@ -110,10 +110,13 @@ def log_event(kind, text, ok=True, **extra):
     if DATA is None:
         return
     with _log_lock:
-        items = read_log()
+        try:
+            items = C.read_json(_log_path(), [], expect=list)
+        except OSError:
+            return              # log file locked: skip this entry rather than wipe the log
         items.append({"t": datetime.now().isoformat(timespec="seconds"), "kind": kind,
                       "text": str(text), "ok": bool(ok), **extra})
-        _log_path().write_text(json.dumps(items[-LOG_MAX:], indent=1), encoding="utf-8")
+        C.atomic_write_json(_log_path(), items[-LOG_MAX:])
 
 
 @bp.get("/api/activity")
@@ -126,7 +129,7 @@ def api_activity():
 @bp.post("/api/activity/clear")
 def api_activity_clear():
     with _log_lock:
-        _log_path().write_text("[]", encoding="utf-8")
+        C.atomic_write_json(_log_path(), [])
     return jsonify({"ok": True})
 
 
@@ -275,8 +278,9 @@ def parse_pkg(read):
                 info["kind"] = CATEGORY.get(info["category"], info["category"])
                 if s.get("TITLE_ID"):
                     info["title_id"] = s["TITLE_ID"]
-            except Exception:
-                pass
+            except (ValueError, struct.error, IndexError, KeyError, UnicodeError):
+                pass   # odd param.sfo: keep what we have. FTP/network errors go to the
+                       # caller, which doesn't cache them (else the title stays blank)
     return info
 
 
@@ -309,13 +313,13 @@ _games_cache_lock = threading.Lock()
 
 def _games_cache():
     try:
-        return json.loads((DATA / "cache" / "games.json").read_text(encoding="utf-8"))
+        return C.read_json(DATA / "cache" / "games.json", {}, expect=dict)
     except Exception:
         return {}
 
 
 def _save_games_cache(cache):
-    (DATA / "cache" / "games.json").write_text(json.dumps(cache, indent=1), encoding="utf-8")
+    C.atomic_write_json(DATA / "cache" / "games.json", cache)
 
 
 def pkg_info_remote(ftp, path):
@@ -877,14 +881,13 @@ def _favs_path():
 
 
 def read_favs():
-    try:
-        return json.loads(_favs_path().read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    # no blanket except here: a read error must not look like an empty list,
+    # or the next save would overwrite every favourite
+    return C.read_json(_favs_path(), [], expect=list)
 
 
 def write_favs(items):
-    _favs_path().write_text(json.dumps(items, indent=1), encoding="utf-8")
+    C.atomic_write_json(_favs_path(), items)
 
 
 def _store_payload(name, blob):
@@ -918,11 +921,7 @@ def _clean_tool(t):
 
 
 def _read_custom_tools():
-    try:
-        d = json.loads((DATA / "tools_custom.json").read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except Exception:
-        return {}
+    return C.read_json(DATA / "tools_custom.json", {}, expect=dict)
 
 
 @bp.get("/api/tools")
@@ -955,7 +954,7 @@ def api_tools_add():
     with _tools_lock:
         d = _read_custom_tools()
         d.setdefault(target, []).append(t)
-        (DATA / "tools_custom.json").write_text(json.dumps(d, indent=1), encoding="utf-8")
+        C.atomic_write_json(DATA / "tools_custom.json", d)
     return jsonify({"ok": True, "tool": t})
 
 
@@ -967,7 +966,7 @@ def api_tools_delete():
         d = _read_custom_tools()
         for tgt in list(d):
             d[tgt] = [t for t in d[tgt] if t.get("id") != tid]
-        (DATA / "tools_custom.json").write_text(json.dumps(d, indent=1), encoding="utf-8")
+        C.atomic_write_json(DATA / "tools_custom.json", d)
     return jsonify({"ok": True})
 
 
@@ -1994,14 +1993,11 @@ def _cheats_path():
 
 
 def read_cheats():
-    try:
-        return json.loads(_cheats_path().read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    return C.read_json(_cheats_path(), [], expect=list)
 
 
 def write_cheats(items):
-    _cheats_path().write_text(json.dumps(items, indent=1), encoding="utf-8")
+    C.atomic_write_json(_cheats_path(), items)
 
 
 def _cheat_size(it):
@@ -2085,7 +2081,7 @@ def api_cheats_update():
                 it["value"] = val
             it["frozen"] = want
         write_cheats(items)
-    FREEZER.reload()
+    FREEZER.reload(items)          # the list just saved, not a fresh read
     return jsonify({"ok": True, "item": it})
 
 
@@ -2093,8 +2089,9 @@ def api_cheats_update():
 def api_cheats_delete():
     data = request.get_json(force=True, silent=True) or {}
     with _cheat_lock:
-        write_cheats([i for i in read_cheats() if i["id"] != data.get("id")])
-    FREEZER.reload()
+        items = [i for i in read_cheats() if i["id"] != data.get("id")]
+        write_cheats(items)
+    FREEZER.reload(items)
     return jsonify({"ok": True})
 
 
@@ -2114,9 +2111,12 @@ class Freezer:
         with self.lock:
             return {"active": len(self.items), "writes": self.writes, "errors": dict(self.errors)}
 
-    def reload(self):
+    def reload(self, cheats=None):
         items, bad = [], {}
-        for it in read_cheats():
+        if cheats is None:
+            with _cheat_lock:
+                cheats = read_cheats()
+        for it in cheats:
             if it.get("frozen"):
                 try:
                     items.append((it["id"], int(it["pid"]), int(it["addr"], 16), encode_value(it["type"], it["value"])))

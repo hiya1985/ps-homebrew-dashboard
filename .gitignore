@@ -1,5 +1,7 @@
 # Personal settings and data (created on first run)
 config.json
+config.json.*
+*.tmp
 data/
 __pycache__/
 *.pyc

@@ -155,28 +155,79 @@ DEFAULT_CONFIG = {
 app = Flask(__name__)
 
 
-# ----------------------------- config ---------------------------------------
-def load_config():
-    if CONFIG_PATH.exists():
+# ----------------------------- safe JSON files -------------------------------
+def atomic_write_json(path, obj, indent=1):
+    """Write JSON so the file is always either the old or the new version:
+    write a temp file, flush it to disk, then swap it in. A crash or a reader
+    in the middle never sees an empty or half-written file."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=indent)
+        f.flush()
+        os.fsync(f.fileno())
+    for attempt in range(20):        # Windows refuses the swap while another process
+        try:                         # (antivirus, OneDrive) briefly has the file open
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
+def read_json(path, default, expect=None):
+    """Read a JSON file. A missing file gives `default`. A damaged one is kept as
+    <name>.bad-<time> (so nothing is lost silently) and `default` is returned."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return default
+    except PermissionError:          # locked for a moment: try once more
+        time.sleep(0.1)
+        text = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+        if expect is not None and not isinstance(data, expect):
+            raise ValueError(f"expected {expect.__name__}")
+        return data
+    except ValueError:
+        bad = path.with_name(f"{path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
         try:
-            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            if "app" not in cfg:
-                # config from before first-run setup existed: already set up
-                cfg["app"] = {"setup_done": True}
-            # merge in any missing default keys
-            for tgt, defaults in DEFAULT_CONFIG.items():
-                cfg.setdefault(tgt, {})
-                for k, v in defaults.items():
-                    cfg[tgt].setdefault(k, v)
-            return cfg
-        except Exception:
+            os.replace(path, bad)
+            print(f"[warning] {path.name} was damaged; kept a copy as {bad.name}")
+        except OSError:
             pass
-    save_config(DEFAULT_CONFIG)
-    return json.loads(json.dumps(DEFAULT_CONFIG))
+        return default
+
+
+# ----------------------------- config ---------------------------------------
+CONFIG_LOCK = threading.RLock()
+
+
+def load_config():
+    with CONFIG_LOCK:
+        cfg = read_json(CONFIG_PATH, None, expect=dict)
+        if cfg is None:              # first run (or a damaged file, kept as .bad)
+            cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+            save_config(cfg)
+            return cfg
+        if "app" not in cfg:
+            # config from before first-run setup existed: already set up
+            cfg["app"] = {"setup_done": True}
+        # merge in any missing default keys
+        for tgt, defaults in DEFAULT_CONFIG.items():
+            if not isinstance(cfg.get(tgt), dict):
+                cfg[tgt] = {}
+            for k, v in defaults.items():
+                cfg[tgt].setdefault(k, v)
+        return cfg
 
 
 def save_config(cfg):
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    with CONFIG_LOCK:
+        atomic_write_json(CONFIG_PATH, cfg, indent=2)
 
 
 def tgt_cfg(target):
@@ -303,6 +354,11 @@ def api_get_config():
 
 @app.post("/api/config")
 def api_set_config():
+    with CONFIG_LOCK:            # read-modify-write as one step (theme click vs. Save)
+        return _set_config()
+
+
+def _set_config():
     data = request.get_json(force=True, silent=True) or {}
     cfg = load_config()
     if isinstance(data.get("app"), dict):
