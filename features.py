@@ -46,7 +46,7 @@ def init(app, ctx):
     for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
               "save_config", "parse_ls_line", "probe_port", "send_payload_blob",
               "map_name", "prot_str", "find_region", "run_async", "APP_DIR",
-              "VERSION", "REPO", "atomic_write_json", "read_json"):
+              "VERSION", "REPO", "atomic_write_json", "read_json", "CONFIG_LOCK"):
         setattr(C, k, ctx[k])
     DATA = Path(C.APP_DIR) / "data"
     for sub in ("payloads", "backups", "cache/icons"):
@@ -1374,9 +1374,10 @@ WATCH = Watcher()
 @bp.post("/api/payloads/watch")
 def api_payloads_watch():
     data = request.get_json(force=True, silent=True) or {}
-    cfg = C.load_config()
-    cfg["ps4"]["auto_send"] = bool(data.get("enabled"))
-    C.save_config(cfg)
+    with C.CONFIG_LOCK:          # read-modify-write as one step, like Settings save
+        cfg = C.load_config()
+        cfg["ps4"]["auto_send"] = bool(data.get("enabled"))
+        C.save_config(cfg)
     if not cfg["ps4"]["auto_send"]:
         WATCH.up = None
         WATCH.last = ""
@@ -2081,7 +2082,7 @@ def api_cheats_update():
                 it["value"] = val
             it["frozen"] = want
         write_cheats(items)
-    FREEZER.reload(items)          # the list just saved, not a fresh read
+        FREEZER.reload(items)      # inside the lock: overlapping requests reload in save order
     return jsonify({"ok": True, "item": it})
 
 
@@ -2091,7 +2092,7 @@ def api_cheats_delete():
     with _cheat_lock:
         items = [i for i in read_cheats() if i["id"] != data.get("id")]
         write_cheats(items)
-    FREEZER.reload(items)
+        FREEZER.reload(items)
     return jsonify({"ok": True})
 
 
@@ -2168,18 +2169,29 @@ class Freezer:
             time.sleep(self.INTERVAL)
 
     def _stop_all(self, why):
-        with _cheat_lock:
-            cheats = read_cheats()
-            ids = [c["id"] for c in cheats if c.get("frozen")]
-            for c in cheats:
-                c["frozen"] = False
-            write_cheats(cheats)
+        # stop writing first: that part must never fail
         with self.lock:
+            ids = [i[0] for i in self.items]
             self.items = []
             for cid in ids:
                 self.errors[cid] = why
+        # then record it in cheats.json (best effort: a locked file must not
+        # kill this thread, or freezing would never start again)
+        try:
+            with _cheat_lock:
+                cheats = read_cheats()
+                for c in cheats:
+                    c["frozen"] = False
+                write_cheats(cheats)
+        except Exception as e:
+            with self.lock:
+                for cid in ids:
+                    self.errors[cid] = why + f" (couldn't update the saved list: {e})"
         if ids:
-            log_event("cheat", f"stopped {len(ids)} frozen value(s): lost the PS4Debug connection", ok=False)
+            try:
+                log_event("cheat", f"stopped {len(ids)} frozen value(s): lost the PS4Debug connection", ok=False)
+            except Exception:
+                pass
 
     async def _cycle(self, items):
         ps4 = C.ps4debug.PS4Debug(C.tgt_cfg("ps4")["ip"], int(C.tgt_cfg("ps4").get("ps4debug_port") or 744))
