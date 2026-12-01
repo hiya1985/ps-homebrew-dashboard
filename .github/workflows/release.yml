@@ -1,8 +1,8 @@
 name: Build release
 
-# Push a tag like v1.1.0 to build the zip and publish a release.
-# "Run workflow" on the Actions tab builds the zip for any tag or branch
-# (it's attached to the run; a release is only made for tags).
+# Push a tag like v1.3.0 to test, build the zip and the Windows .exe, and
+# publish a release with both. "Run workflow" on the Actions tab builds both
+# for any branch (attached to the run; a release is only made for tags).
 on:
   push:
     tags: ["v*"]
@@ -12,37 +12,17 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
-
-      - name: Install requirements
-        run: pip install -r requirements.txt
-
-      - name: Check the app starts and the page renders
-        run: |
-          python -m py_compile app.py features.py
-          python - <<'EOF'
-          import json, app
-          c = app.app.test_client()
-          base = f"http://127.0.0.1:{app.PORT}"
-          assert c.get("/", base_url=base).status_code == 200, "index page failed"
-          assert c.get("/api/config", base_url=base).get_json()["ok"], "config API failed"
-          assert c.get("/", base_url="http://evil.example:8777").status_code == 403, "host guard missing"
-          for t in ("ps4", "ps5"):
-              assert c.get(f"/api/tools?target={t}", base_url=base).get_json()["tools"], f"no {t} tools"
-          json.load(open("tools.json", encoding="utf-8"))
-          # a fresh install starts with first-run setup
-          assert c.get("/api/config", base_url=base).get_json()["config"]["app"]["setup_done"] is False
-          print("checks passed, version", app.VERSION)
-          EOF
-
+      - run: pip install -r requirements.txt "pytest>=8"
+      - name: Offline tests
+        run: python -m pytest tests -q
       - name: Tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -51,39 +31,98 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME doesn't match VERSION = \"$V\" in app.py"; exit 1
           fi
 
+  zip:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.zip.outputs.name }}
+    steps:
+      - uses: actions/checkout@v5
       - name: Build the zip
         id: zip
         run: |
           VERSION="${GITHUB_REF_NAME//\//-}"
           NAME="PS-Homebrew-Dashboard-${VERSION}.zip"
-          # git archive leaves out config.json, data/ and docs/ (see .gitignore / .gitattributes)
+          # git archive leaves out config.json, data/, docs/, tests/ and .github/
           git archive --format=zip --prefix=PS-Homebrew-Dashboard/ -o "$NAME" HEAD
           if unzip -l "$NAME" | grep -E "config\.json|/data/|\.bin$|\.pkg$"; then
             echo "::error::private or binary files ended up in the zip"; exit 1
           fi
           unzip -l "$NAME"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
-
       - uses: actions/upload-artifact@v6
         with:
-          name: ${{ steps.zip.outputs.name }}
+          name: zip
           path: ${{ steps.zip.outputs.name }}
 
+  exe:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt "pyinstaller>=6.10"
+      - name: Build PS-Homebrew-Dashboard.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onefile --console --name PS-Homebrew-Dashboard `
+            --add-data "templates;templates" --add-data "static;static" --add-data "tools.json;." `
+            --collect-submodules ps4debug app.py
+          $v = $env:GITHUB_REF_NAME -replace '/', '-'
+          Move-Item dist\PS-Homebrew-Dashboard.exe "PS-Homebrew-Dashboard-$v.exe"
+          "EXE=PS-Homebrew-Dashboard-$v.exe" >> $env:GITHUB_ENV
+      - name: Smoke-test the .exe
+        shell: pwsh
+        run: |
+          $home_ = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\exehome"
+          Copy-Item $env:EXE $home_
+          $p = Start-Process "$home_\$env:EXE" -ArgumentList "--no-browser" -PassThru -WindowStyle Hidden
+          $ok = $false
+          for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+            Start-Sleep 1
+            try { $r = Invoke-RestMethod http://127.0.0.1:8777/api/config; $ok = $r.ok } catch {}
+          }
+          $page = (Invoke-WebRequest http://127.0.0.1:8777/ -UseBasicParsing).StatusCode
+          $tools = (Invoke-RestMethod "http://127.0.0.1:8777/api/tools?target=ps4").tools.Count
+          # a one-file exe runs the app in a child process: stop the whole tree
+          taskkill /PID $p.Id /T /F | Out-Null
+          "config ok=$ok page=$page tools=$tools version=$($r.version)"
+          if (-not $ok -or $page -ne 200 -or $tools -lt 1) { throw "the .exe didn't start correctly" }
+          if (-not (Test-Path "$home_\config.json")) { throw "config.json wasn't created next to the .exe" }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: exe
+          path: ${{ env.EXE }}
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [zip, exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          path: out
+          merge-multiple: true
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="$GITHUB_REF_NAME"
-          ZIP="${{ steps.zip.outputs.name }}"
+          ls -l out
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ZIP" --clobber
+            gh release upload "$TAG" out/* --clobber
           else
-            gh release create "$TAG" "$ZIP" --title "PS Homebrew Dashboard $TAG" --generate-notes --notes "$(cat <<'EOF'
+            gh release create "$TAG" out/* --title "PS Homebrew Dashboard $TAG" --generate-notes --notes "$(cat <<'EOF'
           ## Download and run (Windows)
-          1. Download the **PS-Homebrew-Dashboard-…zip** below and unzip it.
-          2. Double-click `start.bat` (needs Python 3.10+; the first run installs the requirements).
-          3. Open **Settings** and enter your console's IP and ports.
+          **Easiest:** download **PS-Homebrew-Dashboard-….exe** below and double-click it. No Python needed.
+          It opens the dashboard in your browser and keeps its settings in `config.json` and `data/` next to the .exe,
+          so put it in its own folder. Windows SmartScreen may warn about an unsigned app: *More info → Run anyway*.
+
+          **Or with Python:** download the **….zip**, unzip it and double-click `start.bat` (needs Python 3.10+).
 
           Other systems: `pip install -r requirements.txt`, then `python app.py`, and open http://127.0.0.1:8777
 

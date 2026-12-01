@@ -45,10 +45,10 @@ def init(app, ctx):
     global DATA
     for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
               "save_config", "parse_ls_line", "probe_port", "send_payload_blob",
-              "map_name", "prot_str", "find_region", "run_async", "APP_DIR",
+              "map_name", "prot_str", "find_region", "run_async", "APP_DIR", "HOME_DIR",
               "VERSION", "REPO", "atomic_write_json", "read_json", "CONFIG_LOCK"):
         setattr(C, k, ctx[k])
-    DATA = Path(C.APP_DIR) / "data"
+    DATA = Path(C.HOME_DIR) / "data"
     for sub in ("payloads", "backups", "cache/icons"):
         (DATA / sub).mkdir(parents=True, exist_ok=True)
     app.register_blueprint(bp)

@@ -19,6 +19,7 @@ Run:
     # then open http://127.0.0.1:8777
 """
 import io
+import sys
 import ipaddress
 import re
 import threading
@@ -123,8 +124,15 @@ def _patch_ps4debug_pool():
 if ps4debug is not None:
     _patch_ps4debug_pool()
 
-APP_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = APP_DIR / "config.json"
+# APP_DIR: the program's own files (templates, static, tools.json). Inside the
+# Windows .exe these are unpacked to a temp folder (sys._MEIPASS), read-only.
+# HOME_DIR: where settings and data live (config.json, data/). Next to the .exe
+# when packaged, next to app.py otherwise; PSHD_HOME overrides it (used by tests).
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+HOME_DIR = Path(os.environ.get("PSHD_HOME")
+                or (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else APP_DIR))
+HOME_DIR.mkdir(parents=True, exist_ok=True)
+CONFIG_PATH = HOME_DIR / "config.json"
 
 VERSION = "1.2.0"                              # must match the release tag (checked in CI)
 REPO = "hiya1985/ps-homebrew-dashboard"        # where the update check looks for releases
@@ -152,7 +160,7 @@ DEFAULT_CONFIG = {
     },
 }
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=str(APP_DIR / "templates"), static_folder=str(APP_DIR / "static"))
 
 
 # ----------------------------- safe JSON files -------------------------------
@@ -1049,6 +1057,29 @@ def hexdump(data, base=0):
 features.init(app, globals())
 
 
-if __name__ == "__main__":
-    print("PS Homebrew Dashboard -> http://127.0.0.1:8777")
+def main():
+    import webbrowser
+    url = f"http://127.0.0.1:{PORT}"
+    open_browser = getattr(sys, "frozen", False) and "--no-browser" not in sys.argv
+    # Windows lets a second server bind the same port (SO_REUSEADDR), and then
+    # requests land on either copy at random. So check first: if something is
+    # already listening, it's the dashboard; just open it.
+    try:
+        socket.create_connection(("127.0.0.1", PORT), timeout=0.5).close()
+        print(f"The dashboard is already running at {url}")
+        if open_browser:
+            webbrowser.open(url)
+        return
+    except OSError:
+        pass
+    print(f"PS Homebrew Dashboard v{VERSION} -> {url}")
+    print(f"settings and data: {HOME_DIR}")
+    print("Keep this window open while you use it; close it to stop the dashboard.")
+    if open_browser:
+        # the .exe has no start.bat: open the page once the server is up
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     app.run(host="127.0.0.1", port=PORT, debug=False)
+
+
+if __name__ == "__main__":
+    main()

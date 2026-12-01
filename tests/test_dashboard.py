@@ -1,0 +1,266 @@
+"""Offline tests: no PS4 needed. They cover the safety rules and the bugs fixed
+in the pre-release reviews, so a change that breaks one fails CI."""
+import asyncio
+import json
+import socket
+import threading
+import time
+import zipfile
+from types import SimpleNamespace as NS
+
+import pytest
+
+import app as A
+import features as F
+
+
+# ---------------------------------------------------------------- basics
+def test_page_and_config(client, base):
+    assert client.get("/", base_url=base).status_code == 200
+    r = client.get("/api/config", base_url=base).get_json()
+    assert r["ok"] and r["version"] == A.VERSION
+    assert r["config"]["app"]["setup_done"] is False          # fresh install -> first-run setup
+
+
+def test_tools_lists(client, base):
+    for t in ("ps4", "ps5"):
+        assert client.get(f"/api/tools?target={t}", base_url=base).get_json()["tools"]
+    assert client.get("/api/tools?target=xbox", base_url=base).status_code == 400
+
+
+# ---------------------------------------------------------------- request guard
+@pytest.mark.parametrize("kw", [
+    {"base_url": "http://evil.example:8777"},                                   # DNS rebinding
+    {"headers": {"Sec-Fetch-Site": "cross-site"}},                              # cross-site fetch
+])
+def test_guard_blocks_other_sites(client, base, kw):
+    kw.setdefault("base_url", base)
+    assert client.get("/api/config", **kw).status_code == 403
+
+
+def test_guard_blocks_cross_origin_post(client, base):
+    r = client.post("/api/config", base_url=base, json={}, headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+
+
+# ---------------------------------------------------------------- settings validation
+@pytest.mark.parametrize("body,needle", [
+    ({"ps4": {"ip": "<img src=x>"}}, "IP"),
+    ({"ps4": {"ftp_port": 70000}}, "65535"),
+    ({"ps4": {"ftp_port": -1}}, "65535"),
+    ({"ps4": {"ftp_port": "abc"}}, "number"),
+    ({"ps4": {"firmware": "nine"}}, "firmware"),
+])
+def test_config_rejects_bad_values(client, base, body, needle):
+    r = client.post("/api/config", base_url=base, json=body).get_json()
+    assert not r["ok"] and needle in r["error"]
+
+
+def test_status_survives_junk_ports(client, base):
+    cfg = A.load_config()
+    cfg["ps5"]["ftp_port"], cfg["ps5"]["debug_port"] = 99999, "abc"
+    A.save_config(cfg)
+    j = client.get("/api/status?target=ps5", base_url=base).get_json()
+    assert j["ports"]["ftp_port"]["disabled"] and j["ports"]["debug_port"]["disabled"]
+
+
+# ---------------------------------------------------------------- never touch payload loaders
+def test_setup_test_refuses_loader_ports(client, base):
+    for port in (9090, 9020, 9021):
+        r = client.post("/api/setup/test", base_url=base, json={"ip": "127.0.0.1", "ftp_port": port}).get_json()
+        assert not r["ok"] and "payload loader" in r["error"]
+
+
+def test_setup_test_ok_when_a_payload_port_is_0(client, base):
+    cfg = A.load_config(); cfg["ps5"]["payload_port"] = 0; A.save_config(cfg)
+    assert client.post("/api/setup/test", base_url=base, json={"ip": "127.0.0.1", "ftp_port": 1}).get_json()["ok"]
+
+
+def test_discovery_never_probes_loaders():
+    assert not set(F.DISCOVER_PORTS) & F.LOADER_PORTS
+
+
+# ---------------------------------------------------------------- safe data files
+def test_config_never_resets_under_concurrent_saves(client, base):
+    client.post("/api/config", base_url=base, json={"app": {"setup_done": True}, "ps4": {"ip": "10.9.8.7"}})
+    stop, bad = [False], []
+
+    def reader():
+        while not stop[0]:
+            c = A.load_config()
+            if c["ps4"]["ip"] != "10.9.8.7" or not c["app"]["setup_done"]:
+                bad.append(c["ps4"]["ip"])
+
+    ts = [threading.Thread(target=reader) for _ in range(3)]
+    [t.start() for t in ts]
+    for i in range(150):
+        client.post("/api/config", base_url=base, json={"app": {"theme": ["dark", "light"][i % 2]}})
+    stop[0] = True
+    [t.join() for t in ts]
+    assert not bad
+
+
+def test_damaged_files_are_kept_not_reset():
+    A.CONFIG_PATH.write_text('{"ps4": {"ip": "10.1.1.1"', encoding="utf-8")
+    A.load_config()
+    assert list(A.HOME_DIR.glob("config.json.bad-*"))
+    (F.DATA / "cheats.json").write_text("[{", encoding="utf-8")
+    assert F.read_cheats() == [] and list(F.DATA.glob("cheats.json.bad-*"))
+
+
+# ---------------------------------------------------------------- backups / restore
+def test_short_read_backup_leaves_no_file(monkeypatch):
+    monkeypatch.setattr(F, "_ftp_tree", lambda ftp, root: [("sdimg_a", 10)] if root.endswith("savedata/TEST00002") else [])
+    monkeypatch.setattr(F, "ftp_read_all", lambda ftp, p: b"12345")
+    with pytest.raises(Exception):
+        F.do_backup(None, "TEST00002", "10000001")
+    assert not list(F._backup_dir("TEST00002", "10000001").iterdir())
+
+
+def test_listing_error_stops_backup():
+    class FTP:
+        def cwd(self, p):
+            if p.endswith("/sub"):
+                raise OSError("425 can't open data connection")
+        def retrlines(self, cmd, cb):
+            cb("drwxr-xr-x 1 0 0 0 Jan 1 00:00 sub")
+    with pytest.raises(OSError):
+        F._ftp_tree(FTP(), "/user/home/1/savedata/X")
+
+
+@pytest.mark.parametrize("name,make,want", [
+    ("partial.zip", lambda z: z.writestr("savedata/a", b"abc"), "incomplete"),
+    ("wrong.zip", lambda z: (z.writestr("savedata/a", b"abc"),
+                             z.writestr("backup.json", json.dumps({"files": [{"path": "savedata/a", "size": 9}]}))), "damaged"),
+])
+def test_restore_refuses_bad_backups(client, base, monkeypatch, name, make, want):
+    d = F._backup_dir("TEST00001", "10000001")
+    with zipfile.ZipFile(d / name, "w") as z:
+        make(z)
+    touched = []
+
+    class FakeFTP:
+        def __getattr__(self, n):
+            touched.append(n)
+            return lambda *a, **k: None
+    monkeypatch.setattr(F, "open_ftp", lambda t: ({}, FakeFTP()))
+    monkeypatch.setattr(F, "_usernames", lambda ftp: {})
+    monkeypatch.setattr(F, "do_backup", lambda *a, **k: (_ for _ in ()).throw(ValueError("none")))
+    monkeypatch.setattr(F, "_ftp_tree", lambda ftp, root: [("old", 1)])
+    monkeypatch.setattr(F, "ftp_quit", lambda ftp: None)
+    r = client.post("/api/saves/restore", base_url=base, json={"file": f"TEST00001/10000001/{name}"})
+    assert r.status_code == 400 and want in r.get_json()["error"]
+    assert not {"storbinary", "delete"} & set(touched)
+
+
+@pytest.mark.parametrize("path", ["../../config.json", "..\\..\\config.json"])
+def test_backup_paths_cannot_escape(client, base, path):
+    assert client.get(f"/api/saves/download?file={path}", base_url=base).status_code == 404
+
+
+# ---------------------------------------------------------------- payload sending
+def test_payload_never_resent_after_connect():
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(5)
+    conns = []
+
+    def accept():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            conns.append(c); c.close()
+    threading.Thread(target=accept, daemon=True).start()
+    A.send_payload_blob("127.0.0.1", srv.getsockname()[1], b"x" * (8 << 20), wait=True, wait_timeout=5)
+    time.sleep(0.3); srv.close()
+    assert len(conns) == 1
+
+
+def test_missing_payload_file_is_a_clean_error():
+    r = F.send_favourite({"name": "ghost.bin", "file": "nope.bin"}, wait=False)
+    assert r["ok"] is False and "missing" in r["error"]
+
+
+def test_watcher_ignores_one_lost_ping_and_start(monkeypatch):
+    w = F.Watcher(); fired = []
+    w.fire = lambda: fired.append(1)
+    seq = iter([True, True, False, True, True, False, False, False, True])
+    monkeypatch.setattr(F, "ping", lambda ip: next(seq))
+
+    class T:
+        def __init__(self, target, daemon): self.t = target
+        def start(self): self.t()
+    monkeypatch.setattr(F.threading, "Thread", T)
+    for _ in range(9):
+        w.tick()
+    assert len(fired) == 1
+
+
+# ---------------------------------------------------------------- memory writes
+class FakePS4:
+    def __init__(self, name, tid): self.name, self.tid, self.writes = name, tid, []
+    async def get_process_info(self, pid): return NS(name=self.name, title_id=self.tid)
+    async def get_processes(self): return []
+    async def get_process_maps(self, pid): return [NS(start=0x1000, end=0x2000, prot=3, name="data")]
+    async def read_memory(self, pid, addr, n): return b"\0" * n
+    async def write_memory(self, pid, addr, data): self.writes.append(data); return "SUCCESS"
+
+
+@pytest.fixture
+def fake_maps(monkeypatch):
+    monkeypatch.setattr(F.C, "find_region", lambda maps, a: next((m for m in maps if m.start <= a < m.end), None))
+    monkeypatch.setattr(F.C, "map_name", lambda m: m.name)
+    F._pinfo_cache.clear()
+
+
+def test_system_process_write_asks_first(fake_maps):
+    r = asyncio.run(F._checked_write(FakePS4("SceShellUI", ""), 5, 0x1100, b"\1"))
+    assert r.get("need_confirm") == "system"
+
+
+@pytest.mark.parametrize("now,ok", [(("SceShellUI", ""), False), (("eboot.bin", "CUSA00001"), False),
+                                    (("eboot.bin", "CUSA36309"), True), (("eboot.bin", ""), True)])
+def test_undo_checks_process_identity(fake_maps, now, ok):
+    F._pinfo_cache[50] = (9e18, {"name": "eboot.bin", "title_id": "CUSA36309"})   # stale cache is ignored
+    ps4 = FakePS4(*now)
+    r = asyncio.run(F._checked_write(ps4, 50, 0x1100, b"\0", allow_code=True, allow_system=True,
+                                     expect={"name": "eboot.bin", "title_id": "CUSA36309"}))
+    assert r["ok"] is ok and bool(ps4.writes) is ok
+
+
+def test_pid_change_unfreezes(client, base):
+    F.write_cheats([{"id": "z", "pid": 10, "addr": "0x1100", "type": "u8", "frozen": True, "value": "1", "label": "z"}])
+    F.FREEZER.reload(F.read_cheats())
+    r = client.post("/api/cheats/update", base_url=base, json={"id": "z", "pid": 99}).get_json()
+    assert r["ok"] and not F.read_cheats()[0]["frozen"] and not F.FREEZER.items and "message" in r
+
+
+def test_freezer_matches_file_under_overlapping_requests(client, base):
+    F.write_cheats([{"id": f"c{i}", "pid": 1, "addr": f"0x{16 * i + 16:X}", "type": "u8", "frozen": False,
+                     "value": "1", "label": "x"} for i in range(6)])
+    ts = [threading.Thread(target=lambda i=i: client.post("/api/cheats/update", base_url=base,
+                                                          json={"id": f"c{i % 6}", "frozen": i % 2 == 0, "value": "1"}))
+          for i in range(40)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert {x["id"] for x in F.read_cheats() if x["frozen"]} == {i[0] for i in F.FREEZER.items}
+
+
+def test_freezer_stop_survives_locked_file(monkeypatch):
+    F.FREEZER.items = [("c0", 1, 16, b"\1")]
+    monkeypatch.setattr(F, "read_cheats", lambda: (_ for _ in ()).throw(PermissionError("locked")))
+    F.FREEZER._stop_all("stopped: test")
+    assert F.FREEZER.items == [] and "couldn't update" in F.FREEZER.errors["c0"]
+
+
+# ---------------------------------------------------------------- misc helpers
+@pytest.mark.parametrize("a,b,newer", [("1.2.0", "1.1.0", True), ("1.3.0", "1.3.0-beta", True),
+                                       ("1.2.0", "1.2.0", False), ("v1.10.0", "1.9.9", True), ("", "1.0.0", False)])
+def test_version_compare(a, b, newer):
+    assert (F._vtuple(a) > F._vtuple(b)) is newer
+
+
+@pytest.mark.parametrize("ports,banner,guess", [({2121: 1}, "220 GoldHEN FTP server v2.2", "ps4"),
+                                                ({2121: 1}, "220 ftpsrv", "ps5"), ({2121: 1}, "220 FTP", ""),
+                                                ({1337: 1, 744: 1}, "", "ps4")])
+def test_console_guess(ports, banner, guess):
+    assert F._guess(ports, banner) == guess
