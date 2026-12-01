@@ -360,6 +360,46 @@ window.onConfig = () => {
 };
 if(CFG) window.onConfig();   // config arrived before this script finished loading
 
+// ============================================================ CAPTURES
+let CAPS = [], CAP_SHOW = 60, CAPS_TARGET = null;
+window.view_captures = () => { if(CAPS_TARGET !== TARGET) loadCaptures(); };
+function gameTitle(id){ const g = GAMES.find(x => x.id === id); return g && g.title ? g.title : id || "system"; }
+async function loadCaptures(){
+  $("capStatus").textContent = "reading the capture folder…"; $("capGrid").innerHTML = "";
+  if(!GAMES.length){ const g = await api("/api/games?target="+TARGET); if(g.ok) GAMES = g.games; }
+  const r = await api("/api/media?target="+TARGET);
+  if(!r.ok){ $("capStatus").textContent = "error: "+r.error; return; }
+  CAPS = r.items; CAPS_TARGET = TARGET; CAP_SHOW = 60;
+  const ids = [...new Set(CAPS.map(c => c.title_id))];
+  $("capGame").innerHTML = "<option value=''>all games</option>" +
+    ids.map(id => `<option value="${H(id)}">${H(gameTitle(id))} (${CAPS.filter(c => c.title_id === id).length})</option>`).join("");
+  $("capStatus").textContent = r.truncated ? "showing the newest 3000" : "";
+  renderCaptures();
+}
+function renderCaptures(){
+  const g = $("capGame").value, k = $("capKind").value;
+  const list = CAPS.filter(c => (!g || c.title_id === g) && (!k || c.kind === k));
+  const photos = list.filter(c => c.kind === "photo").length;
+  $("capCount").textContent = `· ${photos} photo${photos==1?"":"s"}, ${list.length - photos} video${list.length-photos==1?"":"s"} · ${SZ(list.reduce((s, c) => s + c.size, 0))}`;
+  $("capGrid").innerHTML = list.slice(0, CAP_SHOW).map((c, i) => `
+    <div class="cap" data-i="${CAPS.indexOf(c)}" onclick="openCapture(+this.dataset.i)">
+      <div class="${c.kind === "video" ? "vid" : ""}"><img loading="lazy" alt="" src="/api/media/thumb?target=${TARGET}&path=${encodeURIComponent(c.thumb)}" onerror="this.style.visibility='hidden'"></div>
+      <div class="ci"><span>${H(gameTitle(c.title_id))}</span><span class="muted">${H(c.time.slice(0, 16) || SZ(c.size))}</span></div>
+    </div>`).join("") || "<div class='muted'>No captures yet. Press SHARE on the controller to take one.</div>";
+  $("capMore").classList.toggle("hidden", list.length <= CAP_SHOW);
+}
+function openCapture(i){
+  const c = CAPS[i]; if(!c) return;
+  const src = `/api/ftp/download?target=${TARGET}&inline=1&path=${encodeURIComponent(c.path)}`;
+  $("lbMedia").innerHTML = c.kind === "video"
+    ? `<video controls autoplay src="${H(src)}"></video>` : `<img alt="" src="${H(src)}">`;
+  $("lbInfo").textContent = `${gameTitle(c.title_id)} · ${c.time || c.name} · ${SZ(c.size)}`;
+  $("lbDownload").href = `/api/ftp/download?target=${TARGET}&path=${encodeURIComponent(c.path)}`;
+  $("lightbox").classList.remove("hidden");
+}
+function closeLightbox(){ $("lightbox").classList.add("hidden"); $("lbMedia").innerHTML = ""; }
+document.addEventListener("keydown", e => { if(e.key === "Escape" && !$("lightbox").classList.contains("hidden")) closeLightbox(); });
+
 // ============================================================ TOOLS
 let TOOLS = [], TOOLS_TARGET = null, TOOL_PICK = null;
 const TOOL_LABEL = {payload:"payload", app:"app (.pkg)", web:"web tool", pc:"PC tool"};

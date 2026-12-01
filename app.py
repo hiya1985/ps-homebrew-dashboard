@@ -703,10 +703,16 @@ def api_ftp_download():
 
     from urllib.parse import quote
     name = os.path.basename(path.rstrip("/")) or "download.bin"
-    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
+    # inline=1 shows pictures/videos in the page (capture viewer). Only those
+    # types, and sandboxed: a console file must never run as a page here.
+    import mimetypes
+    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    inline = request.args.get("inline") == "1" and mime.split("/")[0] in ("image", "video")
+    headers = {"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(name)}",
+               "Content-Security-Policy": "sandbox; default-src 'none'"}
     if size is not None:
         headers["Content-Length"] = str(size)
-    resp = app.response_class(stream(), mimetype="application/octet-stream", headers=headers)
+    resp = app.response_class(stream(), mimetype=mime if inline else "application/octet-stream", headers=headers)
     resp.call_on_close(ftp.close)       # browser gave up before/while streaming
     return resp
 

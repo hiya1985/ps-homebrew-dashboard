@@ -83,6 +83,17 @@
   #mapRows td{font-family:var(--mono);font-size:12px;padding:5px 8px;white-space:nowrap}
   .fname .where{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:2px}
   .searchrow input[type=search]{min-width:260px}
+  .capgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+  .cap{background:var(--panel2);border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer}
+  .cap img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:var(--imgbg)}
+  .cap .ci{padding:6px 8px;font-size:12px;display:flex;justify-content:space-between;gap:6px}
+  .cap .ci span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cap .vid{position:relative} .cap .vid::after{content:"▶";position:absolute;left:8px;bottom:6px;color:#fff;
+    background:#0009;border-radius:6px;padding:1px 7px;font-size:12px}
+  .lightbox{position:fixed;inset:0;background:#000d;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;gap:10px}
+  .lightbox.hidden{display:none}
+  .lightbox img,.lightbox video{max-width:100%;max-height:80vh;border-radius:8px}
+  .lightbox .row{color:#ddd}
   .gamegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
   .game{display:flex;gap:12px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px}
   .game img,.game .noicon{width:72px;height:72px;border-radius:8px;flex:none;object-fit:cover;background:var(--imgbg)}
@@ -230,6 +241,7 @@
   <nav>
     <button data-view="status" class="on">Status</button>
     <button data-view="games">Games &amp; saves</button>
+    <button data-view="captures">Captures</button>
     <button data-view="packages">Packages</button>
     <button data-view="payload">Payload sender</button>
     <button data-view="files">File manager</button>
@@ -510,6 +522,20 @@
           <input type="text" id="ntDesc" placeholder="what it does (optional)" style="flex:1">
           <button class="act" onclick="addTool()">Add</button>
         </div>
+      </div>
+    </section>
+
+    <section id="view-captures" class="hidden">
+      <div class="card">
+        <h2>Screenshots &amp; videos <span class="muted" id="capCount"></span></h2>
+        <div class="row">
+          <button class="act" onclick="loadCaptures()">Refresh</button>
+          <select id="capGame" onchange="renderCaptures()"><option value="">all games</option></select>
+          <select id="capKind" onchange="renderCaptures()"><option value="">photos and videos</option><option value="photo">photos</option><option value="video">videos</option></select>
+          <span class="muted" id="capStatus"></span>
+        </div>
+        <div class="capgrid" id="capGrid"></div>
+        <div class="row" style="margin-top:10px"><button class="ghost hidden" id="capMore" onclick="CAP_SHOW+=60;renderCaptures()">Show more</button></div>
       </div>
     </section>
 
@@ -908,6 +934,10 @@ async function saveSettings(){
 // init
 loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); });
 </script>
-<script src="/static/extras.js?v=17"></script>
+<div class="lightbox hidden" id="lightbox" onclick="if(event.target===this)closeLightbox()">
+  <div id="lbMedia"></div>
+  <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
+</div>
+<script src="/static/extras.js?v=18"></script>
 </body>
 </html>

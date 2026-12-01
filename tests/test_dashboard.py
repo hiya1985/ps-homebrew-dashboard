@@ -264,3 +264,40 @@ def test_version_compare(a, b, newer):
                                                 ({1337: 1, 744: 1}, "", "ps4")])
 def test_console_guess(ports, banner, guess):
     assert F._guess(ports, banner) == guess
+
+
+# ---------------------------------------------------------------- captures
+@pytest.mark.parametrize("path,ok", [
+    ("/user/av_contents/photo/NPXS20001/CUSA36309/01b/x.jpg", True),
+    ("/user/av_contents/thumbnails/photo/../../../system/x", False),
+    ("/user/home/1/savedata/x", False),
+    ("/user/av_contents//x", False),
+    ("/user/av_contents/photo\\..\\x", False),
+])
+def test_capture_paths(path, ok):
+    if ok:
+        assert F._safe_av_path(path) == path
+    else:
+        with pytest.raises(ValueError):
+            F._safe_av_path(path)
+
+
+def test_capture_time():
+    assert F._media_time("20261129_030654_00727665.jpg") == "2026-11-29 03:06:54"
+    assert F._media_time("odd.jpg") == ""
+
+
+def test_inline_only_for_media(client, base, monkeypatch):
+    class FTP:
+        def voidcmd(self, c): pass
+        def size(self, p): return 3
+        def transfercmd(self, c): return NS(recv=lambda n, d=[b"abc"]: d.pop() if d else b"", close=lambda: None)
+        def voidresp(self): pass
+        def quit(self): pass
+        def close(self): pass
+    monkeypatch.setattr(A, "ftp_connect", lambda c: FTP())
+    r = client.get("/api/ftp/download?target=ps4&inline=1&path=/x/page.html", base_url=base)
+    assert r.headers["Content-Disposition"].startswith("attachment") and r.mimetype == "application/octet-stream"
+    r = client.get("/api/ftp/download?target=ps4&inline=1&path=/x/shot.jpg", base_url=base)
+    assert r.headers["Content-Disposition"].startswith("inline") and r.mimetype == "image/jpeg"
+    assert "sandbox" in r.headers["Content-Security-Policy"]

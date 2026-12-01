@@ -1424,6 +1424,101 @@ def api_payloads_watch():
 
 
 # =============================================================================
+# captures (screenshots and videos)
+# =============================================================================
+# The console stores captures as
+#   /user/av_contents/{photo,video}/<app>/<TITLE ID>/<folder>/<YYYYMMDD_HHMMSS_xxxxxxxx>.<ext>
+# and a small thumbnail of each one at the same place under
+#   /user/av_contents/thumbnails/{photo,video}/...  (name + ".jpg")
+AV_ROOT = "/user/av_contents"
+MEDIA_EXT = {"photo": (".jpg", ".png"), "video": (".mp4", ".webm", ".mkv")}
+MEDIA_MAX = 3000
+_thumb_lock = threading.Semaphore(1)       # GoldHEN FTP: few connection slots
+
+
+def _media_time(name):
+    m = re.match(r"(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", name)
+    return (f"{m[1]}-{m[2]}-{m[3]} {m[4]}:{m[5]}:{m[6]}") if m else ""
+
+
+def _safe_av_path(path):
+    """Only paths inside the capture folder, without '..' tricks."""
+    path = str(path or "")
+    parts = path.split("/")
+    if not path.startswith(AV_ROOT + "/") or ".." in parts or "" in parts[1:] or "\\" in path:
+        raise ValueError("not a capture path")
+    return path
+
+
+@bp.get("/api/media")
+def api_media():
+    target = request.args.get("target", "ps4")
+    try:
+        _c, ftp = open_ftp(target)
+    except Exception as e:
+        return err(e, 502)
+    items, truncated = [], False
+    try:
+        for kind, exts in MEDIA_EXT.items():
+            stack = [(f"{AV_ROOT}/{kind}", 0)]
+            while stack and not truncated:
+                path, depth = stack.pop()
+                ents = ftp_ls_safe(ftp, path)
+                for e in ents or []:
+                    full = f"{path}/{e['name']}"
+                    if e["type"] == "dir" and depth < 4:
+                        stack.append((full, depth + 1))
+                    elif e["type"] == "file" and e["name"].lower().endswith(exts):
+                        rel = full[len(f"{AV_ROOT}/{kind}/"):].split("/")
+                        items.append({"kind": kind, "path": full, "name": e["name"], "size": e["size"],
+                                      "title_id": rel[1] if len(rel) > 2 else "",
+                                      "time": _media_time(e["name"]),
+                                      "thumb": f"{AV_ROOT}/thumbnails/{kind}/" + "/".join(rel) + ".jpg"})
+                        if len(items) >= MEDIA_MAX:
+                            truncated = True
+                            break
+        items.sort(key=lambda i: i["time"] or i["name"], reverse=True)
+        return jsonify({"ok": True, "items": items, "truncated": truncated})
+    except ftplib.all_errors as e:
+        return err(f"FTP error: {e}", 502)
+    finally:
+        ftp_quit(ftp)
+
+
+@bp.get("/api/media/thumb")
+def api_media_thumb():
+    """The console's own small thumbnail of a capture, cached on this PC."""
+    try:
+        path = _safe_av_path(request.args.get("path"))
+    except ValueError as e:
+        return err(e)
+    if not path.startswith(AV_ROOT + "/thumbnails/"):
+        return err("not a thumbnail path")
+    cache = DATA / "cache" / "thumbs"
+    cache.mkdir(parents=True, exist_ok=True)
+    p = cache / (uuid.uuid5(uuid.NAMESPACE_URL, path).hex + ".jpg")
+    if not p.exists():
+        with _thumb_lock:
+            if not p.exists():
+                try:
+                    _c, ftp = open_ftp(request.args.get("target", "ps4"))
+                except Exception as e:
+                    return err(e, 502)
+                try:
+                    blob = ftp_read_all(ftp, path)
+                    tmp = p.with_suffix(".tmp")
+                    tmp.write_bytes(blob)
+                    tmp.replace(p)
+                except ftplib.error_perm:
+                    return err("no thumbnail", 404)
+                except ftplib.all_errors as e:
+                    return err(f"thumbnail not loaded: {e}", 502)
+                finally:
+                    ftp_quit(ftp)
+    return send_file(p, mimetype="image/jpeg", max_age=7 * 86400)
+
+
+# =============================================================================
 # storage overview
 # =============================================================================
 @bp.get("/api/storage")
