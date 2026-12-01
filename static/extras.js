@@ -709,7 +709,7 @@ async function loadCheats(live){
   $("cheatMsg").textContent = (fz.active ? `${fz.active} frozen · ${fz.writes.toLocaleString()} writes` : "")
     + (errs.length ? " · "+errs[0] : "") + (r.live_error ? " · can't read values: "+r.live_error : "");
 }
-async function updCheat(id, ch){ const r = await postJSON("/api/cheats/update", {id, ...ch}); if(!r.ok) alert("error: "+r.error); loadCheats(true); }
+async function updCheat(id, ch){ const r = await postJSON("/api/cheats/update", {id, ...ch}); if(!r.ok) alert("error: "+r.error); else if(r.message) alert(r.message); loadCheats(true); }
 async function setCheat(id, btn, v){
   const it = CHEATS.find(c => c.id === id), tr = btn.closest("tr");
   v = v ?? tr.querySelector(".setv").value; if(!String(v).trim()) return;

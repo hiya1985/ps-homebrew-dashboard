@@ -1892,7 +1892,9 @@ async def _proc_info(ps4, pid):
         info = {"name": str(pi.name).split("\0", 1)[0], "title_id": str(pi.title_id).split("\0", 1)[0]}
     except (OSError, TimeoutError, asyncio.TimeoutError, ConnectionError):
         raise          # connection trouble: report it, don't treat the PID as "unknown"
-    except Exception:
+    except Exception as e:
+        if "Unable to receive" in str(e):
+            raise      # ps4debug's own "socket closed mid-read" error
         info = {"name": "", "title_id": ""}
     if not info["name"]:
         # some system processes return an empty info block; use the process list
@@ -2125,11 +2127,18 @@ def api_cheats_update():
             return err("not found", 404)
         if "label" in data:
             it["label"] = str(data["label"]).strip()[:60] or it["addr"]
+        unfrozen = False
         if "pid" in data:
             try:
-                it["pid"] = int(data["pid"])
+                new_pid = int(data["pid"])
             except (TypeError, ValueError):
                 return err("PID must be a number")
+            if new_pid != it["pid"] and it.get("frozen"):
+                # the new PID never went through the checked write (game check,
+                # code check, confirmation), so stop freezing; re-freezing does
+                it["frozen"] = False
+                unfrozen = True
+            it["pid"] = new_pid
         if "frozen" in data:
             want = bool(data["frozen"])
             if want:
@@ -2142,7 +2151,10 @@ def api_cheats_update():
             it["frozen"] = want
         write_cheats(items)
         FREEZER.reload(items)      # inside the lock: overlapping requests reload in save order
-    return jsonify({"ok": True, "item": it})
+    out = {"ok": True, "item": it}
+    if unfrozen:
+        out["message"] = "PID changed, so the freeze was turned off. Tick Freeze again to check and write to the new PID."
+    return jsonify(out)
 
 
 @bp.post("/api/cheats/delete")
