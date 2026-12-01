@@ -97,7 +97,14 @@ def _patch_ps4debug_pool():
             _OWNERS[key] = me
             try:
                 conn = _CONNS.get(key)
-                if conn is None or conn[1].is_closing():
+                # the console closing its end (payload reloaded/crashed) leaves the
+                # Windows transport half-open, so check the reader side too
+                if conn is not None and (conn[1].is_closing() or conn[0].at_eof()
+                                         or conn[0].exception() is not None):
+                    _CONNS.pop(key, None)
+                    conn[1].close()
+                    conn = None
+                if conn is None:
                     conn = await asyncio.wait_for(asyncio.open_connection(*key), 5)
                     _CONNS[key] = conn
                 try:
@@ -421,14 +428,26 @@ def send_payload_blob(ip, port, blob, wait=False, wait_timeout=60):
     while True:
         attempts += 1
         try:
-            with socket.create_connection((ip, port), timeout=conn_timeout) as s:
-                s.sendall(blob)
-            return {"ok": True, "sent": len(blob), "ip": ip, "port": port, "attempts": attempts}
-        except OSError as e:
+            s = socket.create_connection((ip, port), timeout=conn_timeout)
+        except OSError as e:              # loader not armed yet: safe to retry
             last_err = e
             if not wait or time.time() >= deadline:
                 break
             time.sleep(0.6)
+            continue
+        # Connected: the loader now treats whatever arrives as the payload.
+        # Never retry from here, or a half-sent payload could run and then a
+        # second copy be sent. Give the transfer itself plenty of time.
+        try:
+            with s:
+                s.settimeout(60)
+                s.sendall(blob)
+            return {"ok": True, "sent": len(blob), "ip": ip, "port": port, "attempts": attempts}
+        except OSError as e:
+            return {"ok": False, "attempts": attempts,
+                    "error": f"connected to the loader at {ip}:{port} but the transfer failed: {e}. "
+                             f"Not retried, because the loader may have started a partial payload; "
+                             f"reload the loader on the console and send again."}
     hint = " (loader not armed within timeout)" if wait else ""
     return {"ok": False, "attempts": attempts,
             "error": f"could not reach loader at {ip}:{port} after {attempts} attempt(s): {last_err}{hint}"}
@@ -590,19 +609,42 @@ def api_ftp_download():
     except Exception as e:
         return err(f"FTP connect failed: {str(e) or type(e).__name__} "
                    f"(trying {c['ip']}:{c['ftp_port']})", 502)
-    buf = io.BytesIO()
+    # stream straight from the console to the browser: game dumps and packages
+    # can be many GB, so never hold the whole file in memory
     try:
-        ftp.retrbinary(f"RETR {path}", buf.write)
-    except Exception as e:
-        return err(f"download failed: {e}", 502)
-    finally:
+        ftp.voidcmd("TYPE I")
         try:
-            ftp.quit()
-        except Exception:
-            pass
-    buf.seek(0)
-    return send_file(buf, as_attachment=True,
-                     download_name=os.path.basename(path) or "download.bin")
+            size = ftp.size(path)
+        except ftplib.all_errors:
+            size = None
+        conn = ftp.transfercmd(f"RETR {path}")
+    except Exception as e:
+        ftp.close()
+        return err(f"download failed: {e}", 404 if isinstance(e, ftplib.error_perm) else 502)
+
+    def stream():
+        try:
+            while True:
+                chunk = conn.recv(1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            conn.close()
+            try:
+                ftp.voidresp()
+                ftp.quit()
+            except Exception:
+                pass
+
+    from urllib.parse import quote
+    name = os.path.basename(path.rstrip("/")) or "download.bin"
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
+    if size is not None:
+        headers["Content-Length"] = str(size)
+    resp = app.response_class(stream(), mimetype="application/octet-stream", headers=headers)
+    resp.call_on_close(ftp.close)       # browser gave up before/while streaming
+    return resp
 
 
 @app.post("/api/ftp/upload")
@@ -917,8 +959,17 @@ def api_ps4_reboot():
         return err(e)
 
     async def go():
+        # PS4Debug reboots without sending a status reply, so the library's
+        # reboot() would wait until it times out. Send the command only, then
+        # drop the shared connection: the console is going away.
+        from ps4debug import commands
         ps4 = ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744))
-        return await ps4.reboot()
+        key = (ps4.pool.host, ps4.pool.port) if hasattr(ps4.pool, "host") else None
+        async with ps4.pool.get_socket() as (r, w):
+            await ps4.send_command(commands.CONSOLE_REBOOT, status=False, reader=r, writer=w)
+        conn = _CONNS.pop(key, None) if key else None
+        if conn:
+            conn[1].close()
 
     try:
         run_async(go())

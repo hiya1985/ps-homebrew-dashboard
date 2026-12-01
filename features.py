@@ -475,6 +475,23 @@ def api_pkg_inspect():
     return jsonify({"ok": True, "package": info})
 
 
+def _remove_partial(ftp, dest, pending_reply=True):
+    """Delete a half-uploaded file. The aborted STOR's final reply (426/451/226)
+    is still waiting on the control connection, so read it first; otherwise
+    DELE would read that stale reply as its own answer."""
+    if pending_reply:
+        try:
+            ftp.sock.settimeout(10)
+            ftp.voidresp()
+        except Exception:
+            pass
+    try:
+        ftp.delete(dest)
+        return True
+    except Exception:
+        return False
+
+
 @bp.post("/api/pkg/upload")
 def api_pkg_upload():
     """Stream a local .pkg to the console over FTP, reporting progress as NDJSON."""
@@ -506,12 +523,15 @@ def api_pkg_upload():
         return jsonify({"ok": True, "skipped": True, "dest": dest,
                         "message": "already on the console (same size)"})
 
+    state = {"started": False, "reply_read": False, "finished": False}
+
     def gen():
         sent = 0
         t0 = last = time.time()
         try:
             ftp.voidcmd("TYPE I")
             conn = ftp.transfercmd(f"STOR {dest}")
+            state["started"] = True
             with open(path, "rb") as f:
                 try:
                     while True:
@@ -527,29 +547,35 @@ def api_pkg_upload():
                                                    "speed": sent / max(now - t0, 0.001)}})
                 finally:
                     conn.close()
+            state["reply_read"] = True
             ftp.voidresp()
             remote = ftp.size(dest)
             done_ok = remote == total
+            state["finished"] = done_ok
             secs = round(time.time() - t0, 1)
             log_event("package", f"uploaded {name} to {dest}" + ("" if done_ok else " (size mismatch)"),
                       ok=done_ok)
             yield jl({"done": {"ok": done_ok, "dest": dest, "sent": sent, "remote_size": remote,
                                "total": total, "secs": secs}})
         except GeneratorExit:
+            if state["finished"]:
+                raise                     # browser left after a complete, verified upload: keep it
             # client pressed Cancel: remove the partial file
-            try:
-                ftp.delete(dest)
-            except Exception:
-                pass
-            log_event("package", f"upload of {name} cancelled", ok=False)
+            gone = _remove_partial(ftp, dest, pending_reply=not state["reply_read"])
+            log_event("package", f"upload of {name} cancelled"
+                      + ("" if gone else f"; the partial file {dest} could not be removed"), ok=False)
             raise
         except Exception as e:
+            if state["started"] and not state["finished"]:
+                _remove_partial(ftp, dest, pending_reply=not state["reply_read"])
             log_event("package", f"upload of {name} failed: {e}", ok=False)
             yield jl({"done": {"ok": False, "error": str(e), "sent": sent, "total": total}})
         finally:
             ftp_quit(ftp)
 
-    return ndjson(gen())
+    resp = ndjson(gen())
+    resp.call_on_close(lambda: ftp.close())   # browser left before the upload started
+    return resp
 
 
 @bp.get("/api/pkg/remote")
@@ -1297,14 +1323,26 @@ class Watcher:
                 self.last = f"watcher error: {e}"
             time.sleep(5)
 
+    OFFLINE_AFTER = 3      # missed pings in a row (~15 s) before the console counts as off
+
     def tick(self):
         ip = C.tgt_cfg("ps4")["ip"]
         now_up = ping(ip)
         was_up = self.up
+        if now_up:
+            self.misses = 0
+        else:
+            self.misses = getattr(self, "misses", 0) + 1
+            if was_up and self.misses < self.OFFLINE_AFTER:
+                return     # one lost ping on Wi-Fi is not a reboot
         if now_up != was_up:
             self.up = now_up
             self.since = datetime.now().isoformat(timespec="seconds")
-            if now_up:
+            if now_up and was_up is None:
+                # first look after the dashboard (or the watcher) started: the
+                # console was already on, so its payloads are probably loaded
+                self.last = "console already online; auto-send runs on its next boot"
+            elif now_up:
                 self.last = "console came online"
                 threading.Thread(target=self.fire, daemon=True).start()
             elif was_up is not None:
@@ -1605,6 +1643,11 @@ def api_scan_start():
                 vals = np.concatenate(hits_v) if hits_v else np.array([], dtype=TYPES[vtype][0])
             else:
                 vals = hits_v
+            # next-scan uses searchsorted on the addresses, so they must be in
+            # order (unaligned scans and the region list don't guarantee it)
+            order = np.argsort(addrs, kind="stable")
+            addrs = addrs[order]
+            vals = vals[order] if vtype in TYPES else [vals[i] for i in order]
             sid = _new_session(pid, vtype, size, addrs, vals,
                                f"{len(regions)} {'writable' if which == 'rw' else 'readable'} regions, "
                                f"{total / 1048576:.0f} MB")
@@ -2101,10 +2144,24 @@ class Freezer:
                 # one short turn on the shared connection per cycle, so other
                 # requests get in between (PS4Debug serves one client at a time)
                 C.run_async(self._cycle(items), 5)
+                self.timeouts = 0
+            except (TimeoutError, asyncio.TimeoutError) as e:
+                # usually just a long read/scan holding the shared connection;
+                # only a run of timeouts (~20 s) means the console is gone
+                self.timeouts = getattr(self, "timeouts", 0) + 1
+                if self.timeouts >= 3:
+                    self.timeouts = 0
+                    self._stop_all("stopped: PS4Debug stopped answering. Check the PID and freeze again.")
+                else:
+                    with self.lock:
+                        for i in items:
+                            self.errors[i[0]] = "waiting for PS4Debug (busy)…"
+                time.sleep(1)
             except Exception as e:
                 # PS4Debug went away (console rebooted, payload closed). PIDs are
                 # reused after a reboot, so never resume writing to the old ones:
                 # unfreeze everything and let the user freeze again.
+                self.timeouts = 0
                 self._stop_all(f"stopped: lost the PS4Debug connection ({e or type(e).__name__}). "
                                f"Check the PID and freeze again.")
                 time.sleep(2)
