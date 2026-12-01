@@ -98,6 +98,35 @@ git tag v1.1.0
 git push origin v1.1.0
 ```
 
+## Changelog
+
+### Unreleased
+- Release zips no longer include the GitHub workflow file.
+
+### [v1.1.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.1.0) (2026-12-01)
+- Releases are now built by GitHub Actions: pushing a `v*` tag checks that the app
+  starts, builds the zip, makes sure no private files are in it, and publishes the release.
+
+### [v1.0.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.0.0) (2026-12-01)
+First public release.
+- **Console tools:** connection status, payload sender with favourites and auto-send
+  on boot, FTP file manager with recursive search, installed games & apps, save
+  backup / restore, package upload with firmware check, storage overview,
+  activity log.
+- **PS4Debug:** process list, memory map, hex view with region paging and download,
+  memory search, memory editor with saved addresses, freeze and undo (locked until
+  you tick *I understand*).
+- **Tools page** listing where to get common homebrew, with your own entries.
+- **`start.bat`** launcher for Windows.
+- **Security:** requests from other websites are rejected (Host, Origin and
+  `Sec-Fetch-Site` checks), the console IP must be a real IP address, and names from
+  the console are escaped in the page.
+- **Reliability:** one shared PS4Debug connection (PS4Debug serves one client at a
+  time), FTP connections are always closed, and fixes for races in freeze,
+  auto-send and memory search.
+- **Save restore** replaces the save instead of merging into it, removing files
+  only after every backup file is uploaded and verified.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
