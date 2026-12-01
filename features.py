@@ -54,8 +54,10 @@ def init(app, ctx):
     app.register_blueprint(bp)
     import pointers                        # pointer scan (its own module; needs the helpers above)
     import cheatfiles                      # GoldHEN / PS4 Cheater cheat files
+    import remoteinstall                   # install packages via Remote Package Installer
     pointers.init(app)
     cheatfiles.init(app)
+    remoteinstall.init(app)
     WATCH.start()
     # never resume freezes after a restart: PIDs change, and a stale PID could
     # point at a different process by now

@@ -111,7 +111,7 @@ async function deleteBackup(file){
 
 // ============================================================ PACKAGES
 let PKGS = [], PKG_CTRL = null;
-window.view_packages = () => { loadPkgs(); loadRemotePkgs(); };
+window.view_packages = () => { loadPkgs(); loadRemotePkgs(); rpiCheck(); };
 async function loadPkgs(){
   $("pkgRows").innerHTML = "<tr><td colspan=7>reading package headers…</td></tr>";
   if(!GAMES.length) await fetchGamesQuiet();
@@ -136,7 +136,7 @@ function renderPkgs(){
     return `<tr><td><div>${H(p.title || "(unknown)")}</div><div class="muted mono" style="font-size:11px">${H(p.name)}</div>${p.error ? "<span class='badge bad'>"+H(p.error)+"</span>" : ""}</td>
       <td class="mono">${H(p.title_id||"")}</td><td>${H(p.kind||"")}</td><td>${H(p.app_ver||p.version||"")} ${inst}</td>
       <td>${fwBadge(p)}</td><td>${SZ(p.size)}</td>
-      <td><button class="act mini" data-p="${H(p.path)}" onclick="uploadPkg(this.dataset.p)">Upload</button></td></tr>`;
+      <td style="white-space:nowrap"><button class="act mini" data-p="${H(p.path)}" onclick="uploadPkg(this.dataset.p)">Upload</button>${RPI_OK ? ` <button class="ghost mini" data-p="${H(p.path)}" onclick="rpiInstall(this.dataset.p)" title="the PS4 downloads it from this PC and installs it (Remote Package Installer)">Install on PS4</button>` : ""}</td></tr>`;
   }).join("") || "<tr><td colspan=7 class='muted'>no packages match</td></tr>";
 }
 async function inspectPkgPath(){
@@ -171,7 +171,40 @@ async function uploadPkg(path){
     $("pkgUpInfo").textContent = e.name === "AbortError" ? "cancelled, partial file removed" : "error: "+e;
   }finally{ PKG_CTRL = null; loadRemotePkgs(); }
 }
-function cancelPkgUpload(){ if(PKG_CTRL) PKG_CTRL.abort(); else $("pkgUpload").classList.add("hidden"); }
+function cancelPkgUpload(){
+  if(RPI_TASK != null){ postJSON("/api/rpi/cancel", {task_id:RPI_TASK}); RPI_TASK = null; clearTimeout(RPI_TIMER); $("pkgUpInfo").textContent = "cancelled"; return; }
+  if(PKG_CTRL) PKG_CTRL.abort(); else $("pkgUpload").classList.add("hidden"); }
+// ---- remote install (Remote Package Installer on the PS4)
+let RPI_OK = false, RPI_TASK = null, RPI_TIMER = null;
+async function rpiCheck(){
+  const r = await api("/api/rpi/status"); RPI_OK = !!(r.ok && r.available);
+  $("rpiState").innerHTML = RPI_OK ? "<span class='badge ok'>Remote Package Installer found</span> Install on PS4 sends a package straight to the console."
+    : "To install straight from this PC, start <b>Remote Package Installer</b> on the PS4 (it's on the Tools page), then reopen this page.";
+  if(PKGS.length) renderPkgs();
+}
+async function rpiInstall(path){
+  if(PKG_CTRL || RPI_TASK != null){ alert("An upload or install is already running."); return; }
+  const p = PKGS.find(x => x.path === path);
+  if(p?.fw_check?.status === "bad" && !confirm(p.fw_check.text+"\n\nInstall anyway?")) return;
+  $("pkgUpload").classList.remove("hidden");
+  $("pkgUpName").textContent = "Installing "+path.split(/[\\/]/).pop()+" on the PS4"; $("pkgUpBar").style.width = "0%";
+  $("pkgUpInfo").textContent = "asking the console to download it… (if Windows Firewall asks, allow it on private networks)";
+  const r = await postJSON("/api/rpi/install", {path});
+  if(!r.ok){ $("pkgUpInfo").textContent = "error: "+r.error; return; }
+  RPI_TASK = r.task_id; rpiPoll();
+}
+async function rpiPoll(){
+  if(RPI_TASK == null) return;
+  const r = await api("/api/rpi/progress?task_id="+RPI_TASK);
+  if(RPI_TASK == null) return;
+  if(!r.ok){ $("pkgUpInfo").textContent = "error: "+r.error; RPI_TASK = null; return; }
+  $("pkgUpBar").style.width = (r.total ? r.done/r.total*100 : r.preparing).toFixed(1)+"%";
+  if(r.error){ $("pkgUpInfo").textContent = "the console reported error "+r.error; RPI_TASK = null; return; }
+  if(r.finished){ $("pkgUpBar").style.width = "100%"; $("pkgUpInfo").textContent = "installed: it's on the PS4 home screen"; RPI_TASK = null; GAMES = []; return; }
+  $("pkgUpInfo").textContent = r.total ? `${SZ(r.done)} of ${SZ(r.total)}` + (r.rest_sec ? ` · about ${r.rest_sec > 90 ? Math.round(r.rest_sec/60)+" min" : r.rest_sec+" s"} left` : "")
+    : `preparing… ${r.preparing}%`;
+  RPI_TIMER = setTimeout(rpiPoll, 2000);
+}
 async function loadRemotePkgs(){
   const r = await api("/api/pkg/remote?target="+TARGET);
   $("pkgRemote").innerHTML = !r.ok ? "<tr><td colspan=3>error: "+H(r.error)+"</td></tr>" :

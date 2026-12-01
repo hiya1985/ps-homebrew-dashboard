@@ -4,6 +4,7 @@
     {"name": "GoldHEN", "type": "payload", "desc": "Homebrew Enabler for PS4", "url": "https://github.com/GoldHEN/GoldHEN"},
     {"name": "PPPwn", "type": "pc", "desc": "Ethernet jailbreak exploit (runs on PC)", "url": "https://github.com/TheOfficialFloW/PPPwn"},
     {"name": "ItemzFlow", "type": "app", "desc": "Game library / launcher", "url": "https://github.com/LightningMods/Itemzflow"},
+    {"name": "Remote Package Installer", "type": "app", "desc": "Lets the dashboard install .pkg files from this PC (Packages page)", "url": "https://github.com/flatz/ps4_remote_pkg_installer"},
     {"name": "Homebrew Store", "type": "app", "desc": "PS4 homebrew app store", "url": "https://github.com/search?q=ps4+homebrew+store\u0026type=repositories"},
     {"name": "Apollo Save Tool", "type": "app", "desc": "Save manager + cheats (on-console)", "url": "https://github.com/bucanero/apollo-ps4"},
     {"name": "PS4-Xplorer 2.0", "type": "app", "desc": "File manager homebrew", "url": "https://github.com/search?q=ps4+xplorer\u0026type=repositories"},

@@ -448,6 +448,63 @@ def test_cheat_file_import_and_wrong_game(client, base, monkeypatch, fake_maps):
     client.post("/api/cheatfiles/delete", base_url=base, json={"id": fid})
 
 
+def test_rpi_lenient_json():
+    import remoteinstall as R
+    d = R.rpi_json('{ "status": "success", "task_id": 0x1F, "length": 0x100, "neg": -0x2, "title": "A 0x10 B" }')
+    assert d == {"status": "success", "task_id": 31, "length": 256, "neg": -2, "title": "A 0x10 B"}
+
+
+def test_remote_install_end_to_end(client, base, monkeypatch, tmp_path):
+    """A stand-in for Remote Package Installer: it answers like RPI (hex numbers)
+    and downloads the package from the dashboard's file server in byte ranges."""
+    import http.server
+    import urllib.request as UR
+    import remoteinstall as R
+    pkg = tmp_path / "Test Game.pkg"
+    payload = b"\x7fCNT" + bytes(range(256)) * 4096
+    pkg.write_bytes(payload)
+    got = {}
+
+    class FakeRPI(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/api/install":
+                url = body["packages"][0]
+                head = UR.urlopen(UR.Request(url, headers={"Range": "bytes=0-99"}))
+                assert head.status == 206 and head.headers["Content-Range"] == f"bytes 0-99/{len(payload)}"
+                part1 = head.read()
+                part2 = UR.urlopen(UR.Request(url, headers={"Range": "bytes=100-"})).read()
+                got["data"] = part1 + part2
+                got["url"] = url
+                out = '{ "status": "success", "task_id": 0x7, "title": "Test Game" }'
+            else:
+                n = len(got.get("data", b""))
+                out = f'{{ "status": "success", "error": 0x0, "length_total": 0x{len(payload):X}, "transferred_total": 0x{n:X} }}'
+            self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers()
+            self.wfile.write(out.encode())
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeRPI)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(R, "RPI_PORT", srv.server_address[1])
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "127.0.0.1"}})
+    try:
+        assert client.get("/api/rpi/status", base_url=base).get_json()["available"]
+        r = client.post("/api/rpi/install", base_url=base, json={"path": str(pkg)}).get_json()
+        assert r["ok"] and r["task_id"] == 7
+        assert got["data"] == payload                                   # the console got the exact file
+        token_url = got["url"]
+        p = client.get("/api/rpi/progress?task_id=7", base_url=base).get_json()
+        assert p["finished"] and p["total"] == len(payload)
+        with pytest.raises(Exception):                                  # share removed once finished
+            UR.urlopen(token_url, timeout=3)
+        bad = client.post("/api/rpi/install", base_url=base, json={"path": str(tmp_path / "x.txt")}).get_json()
+        assert not bad["ok"]
+    finally:
+        srv.shutdown()
+        R._stop_server()
+
+
 def test_pointer_chain_parsing():
     import pointers as P
     assert P.parse_chain({"module": "eboot.bin", "offset": "0x10", "offsets": ["0x8", 16]}) == \
