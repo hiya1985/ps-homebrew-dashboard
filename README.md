@@ -87,6 +87,17 @@ addresses, activity log, icon cache) lives in the `data/` folder next to `app.py
   checks), so a web page open in your browser can't drive the dashboard.
 - FTP logs in anonymously, as PS4/PS5 homebrew FTP servers need no credentials.
 
+## Making a release
+
+Push a version tag and GitHub Actions does the rest: it checks the app starts,
+builds `PS-Homebrew-Dashboard-<tag>.zip` (without `config.json`, `data/` or
+screenshots) and publishes it as a release.
+
+```
+git tag v1.1.0
+git push origin v1.1.0
+```
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
