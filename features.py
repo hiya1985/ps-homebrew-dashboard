@@ -329,6 +329,12 @@ def pkg_info_remote(ftp, path):
 @bp.get("/api/games")
 def api_games():
     target = request.args.get("target", "ps4")
+    # a fresh games list re-checks titles that had no icon (e.g. still installing)
+    for marker in (DATA / "cache" / "icons").glob("*.none"):
+        try:
+            marker.unlink()
+        except OSError:
+            pass
     try:
         _c, ftp = open_ftp(target)
     except Exception as e:
@@ -403,8 +409,12 @@ def api_game_icon():
     p = DATA / "cache" / "icons" / f"{gid}.png"
     none = p.with_suffix(".none")          # remembered "this title has no icon"
     refresh = bool(request.args.get("refresh"))
-    if refresh:
-        none.unlink(missing_ok=True)
+    try:
+        # forget a miss after 10 minutes: the icon may appear once an install finishes
+        if refresh or (none.exists() and time.time() - none.stat().st_mtime > 600):
+            none.unlink(missing_ok=True)
+    except OSError:
+        pass
     if not refresh and none.exists():
         return err("no icon", 404)
     if not p.exists() or refresh:
@@ -1898,9 +1908,20 @@ def is_game_process(info):
     return info.get("name", "").lower() == "eboot.bin"
 
 
-async def _checked_write(ps4, pid, addr, data, allow_code=False, allow_system=False):
-    """Validate the target, write, read back. Returns a result dict."""
+async def _checked_write(ps4, pid, addr, data, allow_code=False, allow_system=False, expect=None):
+    """Validate the target, write, read back. Returns a result dict.
+    expect = {"name", "title_id"}: refuse unless the PID still belongs to that
+    process (PIDs are reused after a game closes or the console reboots)."""
+    if expect is not None:
+        _pinfo_cache.pop(pid, None)          # must be current, not up to 30 s old
     info = await _proc_info(ps4, pid)
+    if expect is not None and (info.get("name") != expect.get("name")
+                               or (expect.get("title_id") or "") != (info.get("title_id") or "")):
+        now = info.get("name") or "no process"
+        return {"ok": False, "error": f"PID {pid} is now '{now}'"
+                f"{' (' + info['title_id'] + ')' if info.get('title_id') else ''}, not the "
+                f"'{expect.get('name')}'{' (' + expect['title_id'] + ')' if expect.get('title_id') else ''} "
+                "that was edited. The game was closed or the console restarted, so undo is no longer safe."}
     if not is_game_process(info) and not allow_system:
         return {"ok": False, "need_confirm": "system",
                 "error": f"PID {pid} is '{info.get('name') or 'unknown'}', a system process, not a game. "
@@ -2004,11 +2025,12 @@ def api_ps4_undo():
     c = C.tgt_cfg("ps4")
     try:
         res = _run(_checked_write(C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744)), w["pid"], int(w["addr"], 16),
-                                  bytes.fromhex(w["old"]), allow_code=True, allow_system=True))
+                                  bytes.fromhex(w["old"]), allow_code=True, allow_system=True,
+                                  expect={"name": w["process"], "title_id": w.get("title_id", "")}))
     except Exception as e:
         return C.ps4dbg_err(e)
     if not res["ok"]:
-        return err(res["error"], 502)
+        return err(res["error"], 409 if "no longer safe" in res.get("error", "") else 502)
     w["undone"] = True
     log_event("memory", f"undo PID {w['pid']} {w['addr']} -> {decode_value(w['type'], bytes.fromhex(w['old']))}")
     return jsonify({"ok": True})
