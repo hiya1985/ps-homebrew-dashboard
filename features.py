@@ -756,7 +756,11 @@ def api_saves_restore():
             safety, _ = do_backup(ftp, gid, uid, user=user, note="automatic, before restore", auto=True)
         except ValueError:
             safety = None            # nothing on the console yet
-        written = 0
+        # what is on the console now, so files the backup doesn't have can be
+        # removed afterwards (a restore replaces the save, it doesn't merge)
+        existing = {f"{remote[top]}/{rel}"
+                    for top in remote for rel, _s in _ftp_tree(ftp, remote[top])}
+        written, removed, restored = 0, 0, set()
         with zipfile.ZipFile(p) as zf:
             for name in zf.namelist():
                 if name == "backup.json" or name.endswith("/"):
@@ -765,6 +769,7 @@ def api_saves_restore():
                 if top not in remote or not sub or ".." in sub.split("/"):
                     continue
                 dest = f"{remote[top]}/{sub}"
+                restored.add(dest)
                 parent = dest.rsplit("/", 1)[0]
                 # create missing folders
                 acc = ""
@@ -776,13 +781,30 @@ def api_saves_restore():
                         pass
                 with zf.open(name) as src:
                     ftp.storbinary(f"STOR {dest}", src)
+                want = zf.getinfo(name).file_size
+                try:
+                    got = ftp.size(dest)
+                except ftplib.all_errors:
+                    got = None           # server without SIZE: trust the upload
+                if got is not None and got != want:
+                    raise ftplib.error_reply(f"{dest}: wrote {got} of {want} bytes")
                 written += 1
-        log_event("save", f"restored {gid} saves for {user} from {p.name} ({written} files)")
-        return jsonify({"ok": True, "written": written,
+        if not restored:
+            raise ValueError("the backup has no save files")
+        # only after every file went up: drop files the backup doesn't contain
+        for extra in sorted(existing - restored):
+            ftp.delete(extra)
+            removed += 1
+        log_event("save", f"restored {gid} saves for {user} from {p.name} "
+                          f"({written} files written, {removed} removed)")
+        return jsonify({"ok": True, "written": written, "removed": removed,
                         "safety_backup": str(safety.relative_to(DATA / "backups")).replace("\\", "/") if safety else None})
+    except ValueError as e:
+        return err(e, 400)
     except ftplib.all_errors as e:
         log_event("save", f"restore of {gid} failed: {e}", ok=False)
-        return err(f"FTP error during restore: {e}", 502)
+        tip = f" Your saves from before the restore are in {safety.name}." if safety else ""
+        return err(f"FTP error during restore: {e}. Close the game and try again.{tip}", 502)
     finally:
         ftp_quit(ftp)
 

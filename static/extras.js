@@ -94,11 +94,11 @@ async function backupSaves(uid){
   if(r.ok){ openSaves(g.id); loadAllBackups(); }
 }
 async function restoreBackup(file){
-  if(!confirm("Restore this backup to the console?\n\n"+file+"\n\nClose the game first. Your current saves are backed up automatically before they are overwritten.")) return;
+  if(!confirm("Restore this backup to the console?\n\n"+file+"\n\nThis replaces the game's saves for this user: save files that aren't in the backup are removed.\nClose the game first. Your current saves are backed up automatically before anything changes.")) return;
   const log = $("savesCard").classList.contains("hidden") ? null : $("savesLog");
   if(log) log.textContent = "restoring…";
   const r = await postJSON("/api/saves/restore", {file, target:TARGET});
-  const msg = r.ok ? `restored ${r.written} files.`+(r.safety_backup ? " Previous saves kept as "+r.safety_backup : "") : "error: "+r.error;
+  const msg = r.ok ? `restored ${r.written} files`+(r.removed ? `, removed ${r.removed} not in the backup.` : ".")+(r.safety_backup ? " Previous saves kept as "+r.safety_backup : "") : "error: "+r.error;
   if(log) log.textContent = msg; else alert(msg);
   loadAllBackups(); if(SAVES_GAME) openSaves(SAVES_GAME.id);
 }
