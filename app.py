@@ -311,9 +311,12 @@ def api_set_config():
                     continue
                 if k.endswith("_port"):
                     try:
-                        cfg[tgt][k] = int(v)          # keep ports numeric
+                        port = int(v)                 # keep ports numeric
+                        if not 0 <= port <= 65535:
+                            raise ValueError
+                        cfg[tgt][k] = port
                     except (TypeError, ValueError):
-                        return err(f"{tgt} {k.replace('_', ' ')} must be a number")
+                        return err(f"{tgt} {k.replace('_', ' ')} must be a number from 0 to 65535")
                 elif k == "pkg_dirs":
                     items = v if isinstance(v, list) else str(v).splitlines()
                     cfg[tgt][k] = [str(d).strip().strip('"') for d in items if str(d).strip()]
@@ -345,21 +348,31 @@ def api_status():
         c = tgt_cfg(target)
     except ValueError as e:
         return err(e)
+    def as_port(v):
+        try:
+            p = int(v or 0)
+            return p if 0 <= p <= 65535 else None
+        except (TypeError, ValueError):
+            return None                                   # hand-edited junk in config.json
+
     ports = {}
-    loader = {9090, 9020, 9021, int(c.get("payload_port") or 0)}
+    loader = {9090, 9020, 9021, as_port(c.get("payload_port"))} - {None, 0}
     for key in c:
         if key.endswith("_port"):
-            if not int(c[key] or 0):
+            port = as_port(c[key])
+            if port is None:
+                ports[key] = {"port": c[key], "open": None, "disabled": True}  # invalid: fix in Settings
+            elif not port:
                 ports[key] = {"port": 0, "open": None, "disabled": True}     # 0 = not used
-            elif key == "payload_port" or int(c[key]) in loader:
+            elif key == "payload_port" or port in loader:
                 # The binloader is a one-shot payload receiver: ANY connection is
                 # treated as an incoming ELF, so a probe would consume/close its
                 # listener. Never auto-probe it -- report as send-only.
                 ports[key] = {"port": c[key], "open": None, "sendonly": True}
             elif key == "ftp_port":
-                ports[key] = {"port": c[key], "open": probe_ftp(c["ip"], c[key])}
+                ports[key] = {"port": port, "open": probe_ftp(c["ip"], port)}
             else:
-                ports[key] = {"port": c[key], "open": probe_port(c["ip"], c[key])}
+                ports[key] = {"port": port, "open": probe_port(c["ip"], port)}
     return jsonify({"ok": True, "target": target, "ip": c["ip"], "ports": ports})
 
 

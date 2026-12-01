@@ -114,6 +114,13 @@ git push origin v1.1.0
 - **Works in narrow windows:** menu becomes a scrolling bar, forms and tables fit the screen.
 - **Update check:** a badge in the header when a newer GitHub release exists
   (can be turned off in Settings). The version is shown in the header.
+- **Safer saves:** a backup cut short by a dropped connection is thrown away
+  instead of being kept, and restore refuses incomplete or damaged backups, so it
+  can never delete saves because of a bad backup.
+- **Safer freezes:** frozen values stop when the PS4Debug connection is lost
+  (e.g. the console rebooted), so they're never written to a reused PID.
+- Errors no longer leave buttons or "loading…" stuck; ports are checked (0–65535)
+  and the setup test never touches payload loader ports.
 - Releases fail if the tag doesn't match the version in `app.py`.
 - Release zips no longer include the GitHub workflow file.
 

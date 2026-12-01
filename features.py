@@ -648,14 +648,25 @@ def do_backup(ftp, gid, uid, user="", title="", note="", auto=False):
     ts = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     path = _backup_dir(gid, uid) / f"{gid}_{ts}{'_auto' if auto else ''}.zip"
     remote = {"savedata": f"{base}/savedata/{gid}", "savedata_meta": f"{base}/savedata_meta/user/{gid}"}
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for rel, _size in files:
-            top, sub = rel.split("/", 1)
-            zf.writestr(rel, ftp_read_all(ftp, f"{remote[top]}/{sub}"))
-        zf.writestr("backup.json", json.dumps({
-            "id": gid, "uid": uid, "user": user, "title": title, "note": note, "auto": auto,
-            "created": datetime.now().isoformat(timespec="seconds"),
-            "files": [{"path": r, "size": s} for r, s in files]}, indent=1))
+    # write to a temp name and rename only when complete: a backup cut short by an
+    # FTP drop must never look like a real backup (restoring it would delete saves)
+    tmp = path.with_suffix(".part")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+            for rel, size in files:
+                top, sub = rel.split("/", 1)
+                blob = ftp_read_all(ftp, f"{remote[top]}/{sub}")
+                if len(blob) != size:
+                    raise ftplib.error_reply(f"{rel}: read {len(blob)} of {size} bytes")
+                zf.writestr(rel, blob)
+            zf.writestr("backup.json", json.dumps({
+                "id": gid, "uid": uid, "user": user, "title": title, "note": note, "auto": auto,
+                "created": datetime.now().isoformat(timespec="seconds"),
+                "files": [{"path": r, "size": s} for r, s in files]}, indent=1))
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path, files
 
 
@@ -766,6 +777,20 @@ def api_saves_restore():
                     for top in remote for rel, _s in _ftp_tree(ftp, remote[top])}
         written, removed, restored = 0, 0, set()
         with zipfile.ZipFile(p) as zf:
+            # only complete backups (they end with backup.json) may replace a save
+            try:
+                meta = json.loads(zf.read("backup.json"))
+            except (KeyError, ValueError):
+                raise ValueError("this backup is incomplete (no backup.json), so it can't be restored")
+            listed = {f["path"]: f["size"] for f in meta.get("files", [])}
+            for name, size in listed.items():
+                try:
+                    if zf.getinfo(name).file_size != size:
+                        raise KeyError
+                except KeyError:
+                    raise ValueError(f"this backup is damaged ({name} is missing or the wrong size)")
+            if zf.testzip() is not None:
+                raise ValueError("this backup is damaged (bad checksum)")
             for name in zf.namelist():
                 if name == "backup.json" or name.endswith("/"):
                     continue
@@ -805,6 +830,8 @@ def api_saves_restore():
                         "safety_backup": str(safety.relative_to(DATA / "backups")).replace("\\", "/") if safety else None})
     except ValueError as e:
         return err(e, 400)
+    except zipfile.BadZipFile:
+        return err("this backup file is damaged and can't be opened", 400)
     except ftplib.all_errors as e:
         log_event("save", f"restore of {gid} failed: {e}", ok=False)
         tip = f" Your saves from before the restore are in {safety.name}." if safety else ""
@@ -1063,7 +1090,7 @@ def api_setup_test():
             port = int(data.get(key) or 0)
         except (TypeError, ValueError):
             port = 0
-        if port in blocked:
+        if port and port in blocked:
             return err(f"port {port} is a payload loader port, not FTP. Testing it would "
                        f"send it an empty payload. FTP is usually 2121 (GoldHEN) or 1337 (etaHEN).")
         if not 0 <= port <= 65535:
@@ -1192,7 +1219,12 @@ def api_payloads_delete():
 
 def send_favourite(item, wait=True, wait_timeout=60, reason="manual"):
     c = C.tgt_cfg("ps4")
-    blob = (DATA / "payloads" / item["file"]).read_bytes()
+    try:
+        blob = (DATA / "payloads" / item["file"]).read_bytes()
+    except OSError:
+        res = {"ok": False, "error": f"the saved file for {item['name']} is missing. Remove it and add it again"}
+        log_event("payload", f"sending {item['name']} failed: file missing", ok=False)
+        return res
     res = C.send_payload_blob(c["ip"], int(c["payload_port"]), blob, wait, wait_timeout)
     log_event("payload", f"sent {item['name']} ({len(blob)} bytes){' automatically' if reason == 'auto' else ''}"
               if res["ok"] else f"sending {item['name']} failed: {res['error']}", ok=res["ok"])
@@ -1968,9 +2000,13 @@ def api_cheats_add():
     vtype = str(data.get("type", "i32"))
     if vtype not in TYPES and vtype not in ("string", "hex"):
         return err("unknown value type")
+    try:
+        size = max(0, min(int(data.get("size") or 0), 4096))
+    except (TypeError, ValueError):
+        return err("size must be a number")
     item = {"id": uuid.uuid4().hex[:8], "label": str(data.get("label") or f"0x{addr:X}")[:60],
             "pid": pid, "addr": f"0x{addr:X}", "type": vtype, "frozen": False, "value": "",
-            "size": int(data.get("size") or 0), "added": datetime.now().isoformat(timespec="seconds")}
+            "size": size, "added": datetime.now().isoformat(timespec="seconds")}
     with _cheat_lock:
         items = read_cheats()
         if any(i["pid"] == pid and i["addr"] == item["addr"] and i["type"] == vtype for i in items):
@@ -1993,7 +2029,7 @@ def api_cheats_update():
         if "pid" in data:
             try:
                 it["pid"] = int(data["pid"])
-            except ValueError:
+            except (TypeError, ValueError):
                 return err("PID must be a number")
         if "frozen" in data:
             want = bool(data["frozen"])
@@ -2066,11 +2102,27 @@ class Freezer:
                 # requests get in between (PS4Debug serves one client at a time)
                 C.run_async(self._cycle(items), 5)
             except Exception as e:
-                with self.lock:
-                    for i in items:
-                        self.errors[i[0]] = f"connection: {e or type(e).__name__}"
+                # PS4Debug went away (console rebooted, payload closed). PIDs are
+                # reused after a reboot, so never resume writing to the old ones:
+                # unfreeze everything and let the user freeze again.
+                self._stop_all(f"stopped: lost the PS4Debug connection ({e or type(e).__name__}). "
+                               f"Check the PID and freeze again.")
                 time.sleep(2)
             time.sleep(self.INTERVAL)
+
+    def _stop_all(self, why):
+        with _cheat_lock:
+            cheats = read_cheats()
+            ids = [c["id"] for c in cheats if c.get("frozen")]
+            for c in cheats:
+                c["frozen"] = False
+            write_cheats(cheats)
+        with self.lock:
+            self.items = []
+            for cid in ids:
+                self.errors[cid] = why
+        if ids:
+            log_event("cheat", f"stopped {len(ids)} frozen value(s): lost the PS4Debug connection", ok=False)
 
     async def _cycle(self, items):
         ps4 = C.ps4debug.PS4Debug(C.tgt_cfg("ps4")["ip"], int(C.tgt_cfg("ps4").get("ps4debug_port") or 744))

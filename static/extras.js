@@ -220,9 +220,10 @@ async function updFav(id, ch){ const r = await postJSON("/api/payloads/update", 
 async function delFav(id){ if(!confirm("Remove this payload from favourites?")) return; await postJSON("/api/payloads/delete", {id}); loadFavs(); }
 async function sendFav(id, btn){
   btn.disabled = true; $("payloadLog").textContent = "waiting for the loader and sending…";
-  const r = await postJSON("/api/payloads/send", {id, wait:true, wait_timeout:60});
-  $("payloadLog").textContent = r.ok ? `sent ${r.name} (${r.sent} bytes, ${r.attempts} attempt${r.attempts==1?"":"s"})` : "error: "+r.error;
-  btn.disabled = false;
+  try{
+    const r = await postJSON("/api/payloads/send", {id, wait:true, wait_timeout:60});
+    $("payloadLog").textContent = r.ok ? `sent ${r.name} (${r.sent} bytes, ${r.attempts} attempt${r.attempts==1?"":"s"})` : "error: "+r.error;
+  }finally{ btn.disabled = false; }
 }
 setInterval(() => { if(!$("view-payload").classList.contains("hidden")) api("/api/payloads").then(r => r.ok && showWatch(r.watch)); }, 5000);
 
@@ -561,8 +562,8 @@ async function scanPage(dir){
 }
 async function scanRefresh(){
   if(!SCAN) return; $("scanRefreshBtn").disabled = true;
-  const r = await postJSON("/api/ps4/scan/refresh", {id:SCAN.id, offset:SCAN_OFF});
-  $("scanRefreshBtn").disabled = false;
+  let r; try{ r = await postJSON("/api/ps4/scan/refresh", {id:SCAN.id, offset:SCAN_OFF}); }
+  finally{ $("scanRefreshBtn").disabled = false; }
   if(!r.ok){ $("scanStatus").textContent = "error: "+r.error; return; }
   renderScan({...SCAN, offset:SCAN_OFF, results:r.values.map(v => ({addr:v.addr, value:v.value ?? "(unreadable)"}))});
 }
