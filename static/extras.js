@@ -76,7 +76,7 @@ function renderBackups(tb, list, withGame){
       ${withGame ? `<td>${H(b.title || b.id)} <span class="muted">${H(b.id)}</span></td>` : ""}
       <td>${H(b.user)}</td>${withGame ? "" : `<td>${b.files}</td>`}<td>${SZ(b.size)}</td><td>${H(b.note)}</td>
       <td style="white-space:nowrap"><button class="ghost mini" data-f="${H(b.file)}" onclick="restoreBackup(this.dataset.f)">Restore</button>
-      <a class="ghost mini" style="text-decoration:none;color:var(--txt);border:1px solid var(--line);background:#17202f" href="/api/saves/download?file=${encodeURIComponent(b.file)}">↓</a>
+      <a class="ghost mini" style="text-decoration:none;color:var(--txt);border:1px solid var(--line);background:var(--hover)" href="/api/saves/download?file=${encodeURIComponent(b.file)}">↓</a>
       <button class="ghost danger mini" data-f="${H(b.file)}" onclick="deleteBackup(this.dataset.f)">✕</button></td></tr>`).join("")
     || `<tr><td colspan=${withGame?6:6} class="muted">no backups yet</td></tr>`;
 }
@@ -225,6 +225,133 @@ async function sendFav(id, btn){
   btn.disabled = false;
 }
 setInterval(() => { if(!$("view-payload").classList.contains("hidden")) api("/api/payloads").then(r => r.ok && showWatch(r.watch)); }, 5000);
+
+// ============================================================ THEME
+const THEME_ICON = {auto:"◐ Auto", dark:"☾ Dark", light:"☀ Light"};
+function themeSetting(){ return (CFG && CFG.app && CFG.app.theme) || "auto"; }
+function applyTheme(){
+  const t = themeSetting();
+  try{ localStorage.setItem("theme", t); }catch(e){}
+  const eff = t === "auto" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : t;
+  document.documentElement.dataset.theme = eff;
+  $("themeBtn").textContent = THEME_ICON[t];
+  $("themeBtn").title = "Theme: " + t + " (click to change)";
+}
+async function cycleTheme(){
+  const next = {auto:"dark", dark:"light", light:"auto"}[themeSetting()];
+  CFG.app.theme = next; applyTheme();
+  await postJSON("/api/config", {app:{theme:next}});
+  if($("app_theme")) $("app_theme").value = next;
+}
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if(themeSetting()==="auto") applyTheme(); });
+
+// ============================================================ UPDATE CHECK
+async function checkUpdate(force){
+  let r; try{ r = await api("/api/update" + (force ? "?force=1" : "")); }catch(e){ return; }
+  $("verLabel").textContent = "v" + r.current; $("appVersion").textContent = "v" + r.current;
+  const b = $("updBadge");
+  if(r.ok && r.enabled && r.newer){
+    b.textContent = "Update available: v" + r.latest; b.href = r.url; b.classList.remove("hidden");
+  } else b.classList.add("hidden");
+  $("updStatus").textContent = !r.enabled ? "update check is off" : !r.ok ? r.error
+    : r.newer ? "v" + r.latest + " is available" : "you have the latest version";
+}
+
+// ============================================================ CONSOLE DISCOVERY
+function svcText(c){ return Object.entries(c.ports).map(([p, n]) => n + " (" + p + ")").join(" · "); }
+async function runDiscover(statusEl, btn){
+  btn.disabled = true; statusEl.textContent = "searching your network (a few seconds)…";
+  try{
+    const r = await api("/api/discover");
+    statusEl.textContent = !r.ok ? "error: " + r.error :
+      (r.consoles.length ? r.consoles.length + " found" : "nothing found") + " on " + (r.networks.join(", ") || "this PC's network") + " in " + r.secs + " s";
+    return r.ok ? r.consoles : [];
+  }catch(e){ statusEl.textContent = "error: " + e; return []; }
+  finally{ btn.disabled = false; }
+}
+async function findConsoles(){
+  const list = await runDiscover($("findStatus"), $("findBtn"));
+  $("findRows").innerHTML = list.map((c, i) => `<tr>
+      <td class="mono">${H(c.ip)}</td><td>${H(svcText(c))}${c.banner ? `<div class="muted">${H(c.banner)}</div>` : ""}</td>
+      <td style="white-space:nowrap"><button class="act mini" onclick="useFound(${i},'ps4')">Use for PS4</button>
+        <button class="ghost mini" onclick="useFound(${i},'ps5')">Use for PS5</button></td></tr>`).join("")
+    || "<tr><td class='muted'>No console answered. Check it's on, the HEN is loaded and FTP is enabled, or enter the IP below.</td></tr>";
+  window.FOUND = list;
+}
+function useFound(i, t){
+  const c = window.FOUND[i]; $(t + "_ip").value = c.ip;
+  if(c.ftp_port) $(t + "_ftp_port").value = c.ftp_port;
+  $("setLog").textContent = c.ip + " filled in for " + t.toUpperCase() + ". Press Save settings.";
+  $(t + "_ip").scrollIntoView({behavior:"smooth", block:"center"});
+}
+
+// ============================================================ FIRST-RUN SETUP
+let SU_TARGET = "ps4", SU_FOUND = [];
+const SU_DEFAULT_FTP = {ps4:2121, ps5:1337};
+function openSetup(){
+  $("setup").classList.remove("hidden");
+  suSelect(SU_TARGET);
+  const c = CFG[SU_TARGET]; $("suIp").value = CFG.app.setup_done ? c.ip : ""; $("suFtp").value = c.ftp_port;
+}
+function suSelect(t){
+  SU_TARGET = t;
+  $("suTarget").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  $("suFtp").value = (CFG[t] && CFG.app.setup_done) ? CFG[t].ftp_port : SU_DEFAULT_FTP[t];
+}
+document.querySelectorAll("#suTarget button").forEach(b => b.onclick = () => suSelect(b.dataset.t));
+async function setupFind(){
+  SU_FOUND = await runDiscover($("suFindStatus"), $("suFindBtn"));
+  const pref = SU_FOUND.filter(c => !c.guess || c.guess === SU_TARGET).concat(SU_FOUND.filter(c => c.guess && c.guess !== SU_TARGET));
+  SU_FOUND = pref;
+  $("suFound").innerHTML = SU_FOUND.map((c, i) => `<button onclick="suPick(${i})" data-i="${i}">
+      <span><span class="ip">${H(c.ip)}</span> ${c.guess ? `<span class="badge">${c.guess.toUpperCase()}</span>` : ""}
+      <div class="svc">${H(svcText(c))}</div></span><span class="muted">use this</span></button>`).join("")
+    || "<div class='muted'>No console answered. Check that it's on and its HEN with FTP is running, then search again, or type the IP below.</div>";
+  if(SU_FOUND.length === 1) suPick(0);
+}
+function suPick(i){
+  const c = SU_FOUND[i]; $("suIp").value = c.ip;
+  if(c.ftp_port) $("suFtp").value = c.ftp_port;
+  if(c.guess && c.guess !== SU_TARGET) suSelect(c.guess), $("suFtp").value = c.ftp_port || $("suFtp").value;
+  $("suFound").querySelectorAll("button").forEach(b => b.classList.toggle("sel", +b.dataset.i === i));
+  setupTest();
+}
+async function setupTest(){
+  const body = {ip:$("suIp").value.trim(), ftp_port:$("suFtp").value.trim()};
+  if(SU_TARGET === "ps4") body.ps4debug_port = CFG.ps4.ps4debug_port || 744;
+  $("suTest").innerHTML = "<div class='muted'>testing…</div>";
+  const r = await postJSON("/api/setup/test", body);
+  if(!r.ok){ $("suTest").innerHTML = `<div class="badge bad">${H(r.error)}</div>`; return false; }
+  const line = (ok, txt) => `<div><span class="dot ${ok ? "up" : "down"}"></span>${txt}</div>`;
+  const f = r.ports.ftp_port, d = r.ports.ps4debug_port;
+  $("suTest").innerHTML = line(r.ping, r.ping ? "console answers on the network" : "no answer to ping (some routers block it; FTP below is what matters)")
+    + line(f && f.open, f && f.open ? `FTP is open on port ${f.port}${f.banner ? " · " + H(f.banner) : ""}` : `FTP port ${f ? f.port : "?"} is closed. Enable FTP in GoldHEN/etaHEN or check the port`)
+    + (d ? line(d.open, d.open ? "PS4Debug is running" : "PS4Debug isn't running (only needed for memory tools; send its payload later)") : "");
+  return !!(f && f.open);
+}
+async function setupFinish(save){
+  const log = $("suLog"); log.classList.remove("hidden");
+  const body = {app:{setup_done:true}};
+  if(save){
+    const ip = $("suIp").value.trim();
+    if(!ip){ log.textContent = "enter the console's IP, or press Skip for now"; return; }
+    body[SU_TARGET] = {ip, ftp_port:$("suFtp").value.trim()};
+  }
+  const r = await postJSON("/api/config", body);
+  if(!r.ok){ log.textContent = "error: " + r.error; return; }
+  CFG = r.config; updateTargetInfo();
+  if(save && TARGET !== SU_TARGET) document.querySelector(`#targetSeg button[data-t=${SU_TARGET}]`).click();
+  $("setup").classList.add("hidden"); log.classList.add("hidden");
+  refreshStatus(); if(!$("view-settings").classList.contains("hidden")) fillSettings();
+}
+
+window.onConfig = () => {
+  applyTheme();
+  api("/api/config").then(r => { if(r.version){ $("verLabel").textContent = "v" + r.version; $("appVersion").textContent = "v" + r.version; } });
+  checkUpdate();
+  if(!CFG.app.setup_done) openSetup();
+};
+if(CFG) window.onConfig();   // config arrived before this script finished loading
 
 // ============================================================ TOOLS
 let TOOLS = [], TOOLS_TARGET = null, TOOL_PICK = null;

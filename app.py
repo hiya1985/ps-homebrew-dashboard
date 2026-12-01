@@ -119,7 +119,15 @@ if ps4debug is not None:
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 
+VERSION = "1.2.0"                              # must match the release tag (checked in CI)
+REPO = "hiya1985/ps-homebrew-dashboard"        # where the update check looks for releases
+
 DEFAULT_CONFIG = {
+    "app": {
+        "setup_done": False,     # first-run setup shown until this is true
+        "check_updates": True,   # ask GitHub for a newer release (once every few hours)
+        "theme": "auto",         # auto / dark / light
+    },
     "ps4": {
         "ip": "192.168.1.100",  # set your console's IP in Settings
         "ftp_port": 2121,       # GoldHEN FTP (etaHEN uses 1337)
@@ -145,6 +153,9 @@ def load_config():
     if CONFIG_PATH.exists():
         try:
             cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if "app" not in cfg:
+                # config from before first-run setup existed: already set up
+                cfg["app"] = {"setup_done": True}
             # merge in any missing default keys
             for tgt, defaults in DEFAULT_CONFIG.items():
                 cfg.setdefault(tgt, {})
@@ -280,13 +291,19 @@ def index():
 # ----------------------------- config API ------------------------------------
 @app.get("/api/config")
 def api_get_config():
-    return jsonify({"ok": True, "config": load_config()})
+    return jsonify({"ok": True, "config": load_config(), "version": VERSION})
 
 
 @app.post("/api/config")
 def api_set_config():
     data = request.get_json(force=True, silent=True) or {}
     cfg = load_config()
+    if isinstance(data.get("app"), dict):
+        for k, v in data["app"].items():
+            if k in ("setup_done", "check_updates"):
+                cfg["app"][k] = bool(v)
+            elif k == "theme" and v in ("auto", "dark", "light"):
+                cfg["app"][k] = v
     for tgt in ("ps4", "ps5"):
         if tgt in data and isinstance(data[tgt], dict):
             for k, v in data[tgt].items():

@@ -59,8 +59,10 @@ Then open http://127.0.0.1:8777
 
 ## Configure
 
-Open **Settings** and set your console's IP and ports (saved to `config.json`,
-created on first run). Typical ports:
+The first time you open the dashboard, a short setup finds your console on the
+network and tests the connection. You can run it again, or press **Search network**,
+in **Settings**, where you can also set the IP and ports by hand (saved to
+`config.json`). Typical ports:
 
 - **PS4 (GoldHEN)**: FTP `2121`, payload loader `9090`, PS4Debug `744`
 - **PS4 / PS5 (etaHEN)**: FTP `1337`, payload `9020` / `9021`
@@ -86,10 +88,13 @@ addresses, activity log, icon cache) lives in the `data/` folder next to `app.py
 - Requests from other websites are rejected (Host, Origin and `Sec-Fetch-Site`
   checks), so a web page open in your browser can't drive the dashboard.
 - FTP logs in anonymously, as PS4/PS5 homebrew FTP servers need no credentials.
+- The only internet request is the update check (`api.github.com`, at most every
+  6 hours). Turn it off in **Settings → Dashboard**.
 
 ## Making a release
 
-Push a version tag and GitHub Actions does the rest: it checks the app starts,
+Set `VERSION` in `app.py`, move the changelog's *Unreleased* entries under the
+new version, then push a matching tag. GitHub Actions checks the app starts,
 builds `PS-Homebrew-Dashboard-<tag>.zip` (without `config.json`, `data/` or
 screenshots) and publishes it as a release.
 
@@ -100,7 +105,16 @@ git push origin v1.1.0
 
 ## Changelog
 
-### Unreleased
+### Unreleased (v1.2.0)
+- **First-run setup:** on a fresh install the dashboard asks which console you have,
+  finds it on your network, tests FTP (and PS4Debug) and saves it.
+- **Find consoles on my network** in Settings: scans this PC's network for GoldHEN /
+  etaHEN FTP and PS4Debug and fills in the IP. Payload loaders are never probed.
+- **Light / dark theme:** switch in the header (auto follows your system), also in Settings.
+- **Works in narrow windows:** menu becomes a scrolling bar, forms and tables fit the screen.
+- **Update check:** a badge in the header when a newer GitHub release exists
+  (can be turned off in Settings). The version is shown in the header.
+- Releases fail if the tag doesn't match the version in `app.py`.
 - Release zips no longer include the GitHub workflow file.
 
 ### [v1.1.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.1.0) (2026-12-01)

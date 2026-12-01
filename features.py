@@ -11,7 +11,10 @@
 Everything talks to the console through the helpers app.py hands to init().
 """
 import asyncio
+import concurrent.futures
 import ftplib
+import ipaddress
+import urllib.request
 import json
 import os
 import re
@@ -42,7 +45,8 @@ def init(app, ctx):
     global DATA
     for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
               "save_config", "parse_ls_line", "probe_port", "send_payload_blob",
-              "map_name", "prot_str", "find_region", "run_async", "APP_DIR"):
+              "map_name", "prot_str", "find_region", "run_async", "APP_DIR",
+              "VERSION", "REPO"):
         setattr(C, k, ctx[k])
     DATA = Path(C.APP_DIR) / "data"
     for sub in ("payloads", "backups", "cache/icons"):
@@ -912,6 +916,163 @@ def api_tools_delete():
             d[tgt] = [t for t in d[tgt] if t.get("id") != tid]
         (DATA / "tools_custom.json").write_text(json.dumps(d, indent=1), encoding="utf-8")
     return jsonify({"ok": True})
+
+
+# =============================================================================
+# console discovery + first-run setup
+# =============================================================================
+# Only services that tolerate a quick connect are probed. Payload loaders
+# (9090, 9020, 9021) are never touched: a binloader takes the first connection
+# as a payload, so probing it would waste or break the next send.
+DISCOVER_PORTS = {2121: "GoldHEN FTP", 1337: "etaHEN FTP", 744: "PS4Debug"}
+
+
+def _local_ipv4s():
+    ips = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))       # no packet is sent; picks the LAN interface
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    out = []
+    for ip in ips:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if a.is_private and not a.is_loopback and not a.is_link_local:
+            out.append(ip)
+    return sorted(out)
+
+
+def _probe(ip, port, timeout=0.4):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as s:
+            banner = ""
+            if port in (2121, 1337):              # FTP: read the greeting, then quit politely
+                s.settimeout(1.0)
+                try:
+                    banner = s.recv(200).decode("utf-8", "replace").strip().splitlines()[0][:80]
+                    s.sendall(b"QUIT\r\n")
+                except (OSError, IndexError):
+                    pass
+            return True, banner
+    except OSError:
+        return False, ""
+
+
+def discover_consoles(extra_ips=()):
+    """Scan the /24 network(s) of this PC for consoles running homebrew services."""
+    mine = _local_ipv4s()
+    hosts = set(extra_ips)
+    for ip in mine:
+        net = ipaddress.ip_network(ip + "/24", strict=False)
+        hosts.update(str(h) for h in net.hosts())
+    hosts -= set(mine)
+    jobs = [(h, p) for h in sorted(hosts) for p in DISCOVER_PORTS]
+    found = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=128) as ex:
+        for (h, p), (ok, banner) in zip(jobs, ex.map(lambda hp: _probe(*hp), jobs)):
+            if ok:
+                d = found.setdefault(h, {"ip": h, "ports": {}, "banner": ""})
+                d["ports"][p] = DISCOVER_PORTS[p]
+                if banner and not d["banner"]:
+                    d["banner"] = banner
+    out = []
+    for d in found.values():
+        ports = d["ports"]
+        if 744 in ports or 2121 in ports:
+            guess = "ps4"                         # PS4Debug / GoldHEN only exist on PS4
+        elif "ps5" in d["banner"].lower() or "etahen" in d["banner"].lower():
+            guess = "ps5"
+        else:
+            guess = ""
+        out.append({**d, "ports": {str(k): v for k, v in sorted(ports.items())}, "guess": guess,
+                    "ftp_port": 2121 if 2121 in ports else 1337 if 1337 in ports else None})
+    out.sort(key=lambda d: tuple(int(x) for x in d["ip"].split(".")))
+    return mine, out
+
+
+@bp.get("/api/discover")
+def api_discover():
+    t0 = time.time()
+    extra = []
+    for t in ("ps4", "ps5"):
+        try:
+            extra.append(C.tgt_cfg(t)["ip"])      # also check the saved IPs, any subnet
+        except Exception:
+            pass
+    mine, found = discover_consoles([i for i in extra if i])
+    return jsonify({"ok": True, "networks": [m.rsplit(".", 1)[0] + ".0/24" for m in mine],
+                    "consoles": found, "secs": round(time.time() - t0, 1)})
+
+
+@bp.post("/api/setup/test")
+def api_setup_test():
+    """Check an IP/ports before saving them (never touches the payload loader)."""
+    data = request.get_json(force=True, silent=True) or {}
+    ip = str(data.get("ip", "")).strip()
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        return err("enter an IP address like 192.168.1.20")
+    res = {}
+    for key in ("ftp_port", "ps4debug_port"):
+        try:
+            port = int(data.get(key) or 0)
+        except (TypeError, ValueError):
+            port = 0
+        if port:
+            ok, banner = _probe(ip, port, timeout=2)
+            res[key] = {"port": port, "open": ok, "banner": banner}
+    return jsonify({"ok": True, "ip": ip, "ping": ping(ip), "ports": res})
+
+
+# =============================================================================
+# update check (GitHub releases)
+# =============================================================================
+_update = {"at": 0, "data": None}
+_update_lock = threading.Lock()
+UPDATE_EVERY = 6 * 3600
+
+
+def _vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+
+
+@bp.get("/api/update")
+def api_update():
+    cfg = C.load_config()
+    if not cfg.get("app", {}).get("check_updates", True):
+        return jsonify({"ok": True, "enabled": False, "current": C.VERSION})
+    force = request.args.get("force") == "1"
+    with _update_lock:
+        if force or not _update["data"] or time.time() - _update["at"] > UPDATE_EVERY:
+            try:
+                req = urllib.request.Request(
+                    f"https://api.github.com/repos/{C.REPO}/releases/latest",
+                    headers={"Accept": "application/vnd.github+json",
+                             "User-Agent": "ps-homebrew-dashboard"})
+                with urllib.request.urlopen(req, timeout=6) as r:
+                    rel = json.loads(r.read().decode("utf-8"))
+                _update["data"] = {"latest": rel.get("tag_name", "").lstrip("v"),
+                                   "url": rel.get("html_url", ""), "name": rel.get("name", "")}
+                _update["at"] = time.time()
+            except Exception as e:
+                return jsonify({"ok": False, "enabled": True, "current": C.VERSION,
+                                "error": f"couldn't reach GitHub: {e}"})
+        d = dict(_update["data"])
+    newer = _vtuple(d["latest"]) > _vtuple(C.VERSION)
+    url = d["url"] if d["url"].startswith(f"https://github.com/{C.REPO}/") else f"https://github.com/{C.REPO}/releases/latest"
+    return jsonify({"ok": True, "enabled": True, "current": C.VERSION, "latest": d["latest"],
+                    "newer": newer, "url": url})
 
 
 @bp.post("/api/payloads/add")

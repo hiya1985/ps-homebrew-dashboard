@@ -38,8 +38,18 @@ jobs:
           for t in ("ps4", "ps5"):
               assert c.get(f"/api/tools?target={t}", base_url=base).get_json()["tools"], f"no {t} tools"
           json.load(open("tools.json", encoding="utf-8"))
-          print("checks passed")
+          # a fresh install starts with first-run setup
+          assert c.get("/api/config", base_url=base).get_json()["config"]["app"]["setup_done"] is False
+          print("checks passed, version", app.VERSION)
           EOF
+
+      - name: Tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          V=$(python -c "import re;print(re.search(r'^VERSION = \"([^\"]+)\"', open('app.py').read(), re.M).group(1))")
+          if [ "v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match VERSION = \"$V\" in app.py"; exit 1
+          fi
 
       - name: Build the zip
         id: zip
