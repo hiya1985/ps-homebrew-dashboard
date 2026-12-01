@@ -121,6 +121,18 @@ git push origin v1.1.0
   (e.g. the console rebooted), so they're never written to a reused PID.
 - Errors no longer leave buttons or "loading…" stuck; ports are checked (0–65535)
   and the setup test never touches payload loader ports.
+- **Reliability pass** (11 review rounds, tested on a PS4):
+  - **Save backups:** a backup now fails rather than silently missing a folder.
+  - **Memory edits:** undo only writes to the same process it edited, and changing the PID of a frozen value turns the freeze off.
+  - **PS4Debug:** recovers by itself after the payload is reloaded, and Reboot no longer reports a timeout.
+  - **Downloads:** stream instead of loading into memory.
+  - **Package uploads:** cancelled uploads leave no partial file.
+  - **Payloads:**
+    - A payload is never sent twice after a partial transfer.
+    - Auto-send ignores a single lost ping and doesn't re-send when the dashboard starts.
+    - Favourites send to the selected console.
+  - **Saved files:** all of them are written atomically. A damaged file is kept as a `.bad` copy instead of being reset.
+  - **Game icons:** load one at a time, so GoldHEN's FTP doesn't run out of slots.
 - Releases fail if the tag doesn't match the version in `app.py`.
 - Release zips no longer include the GitHub workflow file.
 
