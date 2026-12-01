@@ -1886,21 +1886,23 @@ async def _proc_info(ps4, pid):
     hit = _pinfo_cache.get(pid)
     if hit and time.time() - hit[0] < 30:
         return hit[1]
+    full = True
     try:
         pi = await ps4.get_process_info(pid)
         info = {"name": str(pi.name).split("\0", 1)[0], "title_id": str(pi.title_id).split("\0", 1)[0]}
+    except (OSError, TimeoutError, asyncio.TimeoutError, ConnectionError):
+        raise          # connection trouble: report it, don't treat the PID as "unknown"
     except Exception:
         info = {"name": "", "title_id": ""}
     if not info["name"]:
         # some system processes return an empty info block; use the process list
-        try:
-            for p in await ps4.get_processes():
-                if p.pid == pid:
-                    info["name"] = str(p.name).split("\0", 1)[0]
-                    break
-        except Exception:
-            pass
-    _pinfo_cache[pid] = (time.time(), info)
+        full = False
+        for p in await ps4.get_processes():      # connection errors propagate here too
+            if p.pid == pid:
+                info["name"] = str(p.name).split("\0", 1)[0]
+                break
+    if info["name"] and full:
+        _pinfo_cache[pid] = (time.time(), info)  # cache only complete answers
     return info
 
 
@@ -1915,8 +1917,14 @@ async def _checked_write(ps4, pid, addr, data, allow_code=False, allow_system=Fa
     if expect is not None:
         _pinfo_cache.pop(pid, None)          # must be current, not up to 30 s old
     info = await _proc_info(ps4, pid)
-    if expect is not None and (info.get("name") != expect.get("name")
-                               or (expect.get("title_id") or "") != (info.get("title_id") or "")):
+    mismatch = False
+    if expect is not None:
+        want_tid = expect.get("title_id") or ""
+        have_tid = info.get("title_id") or ""
+        mismatch = (not info.get("name") or info.get("name") != expect.get("name")
+                    # title IDs only count when both lookups returned one
+                    or bool(want_tid and have_tid and want_tid != have_tid))
+    if mismatch:
         now = info.get("name") or "no process"
         return {"ok": False, "error": f"PID {pid} is now '{now}'"
                 f"{' (' + info['title_id'] + ')' if info.get('title_id') else ''}, not the "
