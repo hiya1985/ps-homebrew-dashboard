@@ -1,2 +1,3 @@
 *.bat text eol=crlf
 docs/ export-ignore
+.github/ export-ignore
