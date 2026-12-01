@@ -2169,24 +2169,27 @@ class Freezer:
             time.sleep(self.INTERVAL)
 
     def _stop_all(self, why):
-        # stop writing first: that part must never fail
-        with self.lock:
-            ids = [i[0] for i in self.items]
-            self.items = []
-            for cid in ids:
-                self.errors[cid] = why
-        # then record it in cheats.json (best effort: a locked file must not
-        # kill this thread, or freezing would never start again)
-        try:
-            with _cheat_lock:
+        # Same lock order as cheats update/delete (_cheat_lock, then self.lock),
+        # so a Freeze clicked at this moment either happens fully before (and is
+        # stopped here) or fully after (and stays frozen in both file and memory).
+        with _cheat_lock:
+            with self.lock:              # stop writing first: this part can't fail
+                ids = [i[0] for i in self.items]
+                self.items = []
+                for cid in ids:
+                    self.errors[cid] = why
+            # record it in cheats.json, best effort: a locked file must not
+            # kill this thread, or freezing would never start again
+            try:
                 cheats = read_cheats()
                 for c in cheats:
-                    c["frozen"] = False
+                    if c.get("id") in ids:
+                        c["frozen"] = False
                 write_cheats(cheats)
-        except Exception as e:
-            with self.lock:
-                for cid in ids:
-                    self.errors[cid] = why + f" (couldn't update the saved list: {e})"
+            except Exception as e:
+                with self.lock:
+                    for cid in ids:
+                        self.errors[cid] = why + f" (couldn't update the saved list: {e})"
         if ids:
             try:
                 log_event("cheat", f"stopped {len(ids)} frozen value(s): lost the PS4Debug connection", ok=False)
