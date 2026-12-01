@@ -105,7 +105,7 @@ git push origin v1.1.0
 
 ## Changelog
 
-### Unreleased (v1.2.0)
+### [v1.2.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.2.0) (2026-12-01)
 - **First-run setup:** on a fresh install the dashboard asks which console you have,
   finds it on your network, tests FTP (and PS4Debug) and saves it.
 - **Find consoles on my network** in Settings: scans this PC's network for GoldHEN /
