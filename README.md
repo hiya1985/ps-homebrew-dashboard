@@ -136,7 +136,7 @@ git push origin v1.1.0
 
 ## Changelog
 
-### Unreleased (v1.3.0)
+### [v1.3.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.3.0) (2026-12-01)
 - **Windows .exe:** every release now includes `PS-Homebrew-Dashboard-<version>.exe`,
   so no Python is needed. It's built and smoke-tested by GitHub Actions.
 - **Automated tests:** a test suite runs on Windows and Linux for every push, and before
