@@ -378,13 +378,31 @@ def _guard():
         return err("this device isn't paired. Open the dashboard address to pair it.", 401)
 
 
+def _counted_stream(it, rid):
+    """Yield a streamed response and count the request done when the stream
+    ends for any reason. Werkzeug doesn't always call close() when the browser
+    drops the connection, but a dropped generator is closed when it's freed,
+    which runs this finally."""
+    try:
+        yield from it
+    finally:
+        try:
+            if hasattr(it, "close"):
+                it.close()
+        finally:
+            lifetime.request_finished(rid)
+
+
 @app.after_request
 def _close_hook(resp):
     from flask import g
-    if g.get("lifetime_counted"):
-        g.lifetime_on_close = True           # streamed responses end when the stream closes
+    if g.get("lifetime_counted") and resp.is_streamed and not resp.direct_passthrough:
+        # scans, uploads, FTP downloads: still running after the view returns
+        g.lifetime_on_close = True
         rid = g.get("lifetime_rid")
-        resp.call_on_close(lambda: lifetime.request_finished(rid))
+        resp.response = _counted_stream(resp.response, rid)
+        resp.call_on_close(lambda: lifetime.request_finished(rid))     # counted once (rid)
+    # anything else is counted done at teardown, right after the view returns
     return resp
 
 

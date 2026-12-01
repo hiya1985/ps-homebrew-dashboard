@@ -225,14 +225,16 @@ def api_rpi_install():
         return F.err("set the PS4's IP in Settings first")
     if not C.probe_port(console, RPI_PORT):
         return F.err("Remote Package Installer isn't running on the PS4 (port 12800). Start it on the console first.", 502)
+    name = os.path.basename(path)
+    token = secrets.token_urlsafe(16)
+    with _lock:      # share first, so the server can't be stopped as "idle" while it starts
+        SHARES[token] = {"path": path, "name": name, "size": os.path.getsize(path), "last": time.time(), "sent": 0}
     try:
         ip, port = _ensure_server(console)
     except OSError as e:
+        with _lock:
+            SHARES.pop(token, None)
         return F.err(f"couldn't start the file server for the console: {e}", 500)
-    name = os.path.basename(path)
-    token = secrets.token_urlsafe(16)
-    with _lock:
-        SHARES[token] = {"path": path, "name": name, "size": os.path.getsize(path), "last": time.time(), "sent": 0}
     url = f"http://{ip}:{port}/{token}/{quote(name)}"
     try:
         d = rpi_call(console, "/api/install", {"type": "direct", "packages": [url]}, timeout=30)

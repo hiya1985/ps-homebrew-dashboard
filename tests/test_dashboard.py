@@ -782,3 +782,41 @@ def test_background_busy_rules(monkeypatch):
     F.FREEZER.items = [("c", 1, 16, b"\1")]
     assert A._background_busy()                                     # frozen values need the dashboard
     F.FREEZER.items = []
+
+
+def test_late_hidden_beacon_does_not_revive_closed_page():
+    import lifetime as L
+    L._reset()
+    L.heartbeat("p"); L.bye("p"); L.heartbeat("p", hidden=True)     # beacons arrived out of order
+    assert L.open_pages() == 0
+    L.heartbeat("p")                                                 # back/forward cache: visible again
+    assert L.open_pages() == 1
+    L._reset()
+
+
+def test_background_tab_stays_open_while_heartbeating(monkeypatch):
+    import lifetime as L
+    L._reset()
+    now = time.time()
+    for minute in range(0, 120, 1):                                  # 2 h in the background, 1 beat/min
+        monkeypatch.setattr(L.time, "time", lambda m=minute: now + m * 60)
+        L.heartbeat("tab", hidden=True)
+        assert L.open_pages() == 1
+    L._reset()
+
+
+def test_request_counting_normal_and_streams(client, base):
+    import lifetime as L
+    L._reset()
+    client.get("/api/config", base_url=base)
+    client.get("/static/extras.js", base_url=base)
+    assert L._state["inflight"] == 0                                   # plain and file responses
+    r = client.get("/api/ftp/search?target=ps4&path=/&q=", base_url=base)   # error JSON, not a stream
+    assert L._state["inflight"] == 0
+    stream = A._counted_stream(iter([b"a", b"b"]), "rid1")
+    L.request_started("rid1", "/x")
+    next(stream)
+    del stream                                                          # dropped mid-stream (connection lost)
+    import gc; gc.collect()
+    assert L._state["inflight"] == 0
+    L._reset()

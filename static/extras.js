@@ -468,8 +468,8 @@ async function refindCheat(id, btn){
 // The dashboard stops when its last page is closed (unless "Keep running in
 // the background" is on), so tell it this page is open, and when it closes.
 const PAGE_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
-function heartbeat(){
-  fetch("/api/heartbeat", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({page:PAGE_ID})})
+function heartbeat(hidden){
+  fetch("/api/heartbeat", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({page:PAGE_ID, hidden:!!hidden})})
     .then(() => { const b = document.getElementById("stoppedBanner"); if(b) b.remove(); })
     .catch(() => {
       // the dashboard isn't running any more (closed with its last page, or its window was closed)
@@ -480,17 +480,22 @@ function heartbeat(){
       document.body.appendChild(b);
     });
 }
-heartbeat(); setInterval(() => { if(!document.hidden) heartbeat(); }, 15000);
+let LEAVING = false;
+heartbeat(document.hidden);
+// keep heartbeating in the background too (browsers slow it to about once a minute);
+// "hidden" tells the dashboard this page may go quiet for a while without being closed
+setInterval(() => { if(!LEAVING) heartbeat(document.hidden); }, 15000);
 document.addEventListener("visibilitychange", () => {
-  if(!document.hidden){ heartbeat(); return; }
-  // going to the background (phone locked, other tab): the browser may freeze this page,
-  // so tell the dashboard not to treat the silence as a closed page
+  if(LEAVING) return;                      // the page is closing: the goodbye below is what counts
+  if(!document.hidden){ heartbeat(false); return; }
+  // going to the background (phone locked, other tab): the browser may freeze this page
   try{ navigator.sendBeacon("/api/heartbeat", new Blob([JSON.stringify({page:PAGE_ID, hidden:true})], {type:"application/json"})); }catch(e){}
 });
 window.addEventListener("pagehide", () => {
+  LEAVING = true;
   try{ navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({page:PAGE_ID})], {type:"application/json"})); }catch(e){}
 });
-window.addEventListener("pageshow", e => { if(e.persisted) heartbeat(); });   // back/forward cache
+window.addEventListener("pageshow", e => { if(e.persisted){ LEAVING = false; heartbeat(false); } });   // back/forward cache
 
 // ============================================================ PHONE ACCESS
 let ACC_TIMER = null;

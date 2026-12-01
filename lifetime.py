@@ -22,19 +22,29 @@ HIDDEN_STALE = 3600     # a hidden page (phone locked, tab asleep) may be frozen
 
 _lock = threading.Lock()
 _pages = {}             # page id -> (last heartbeat, hidden)
+_gone = {}              # page id -> when it said bye (a late "hidden" beacon must not revive it)
 _state = {"seen": False, "empty_since": None, "inflight": 0, "stopping": False}
 
 
 def heartbeat(page_id, hidden=False):
+    pid = str(page_id)[:40]
+    now = time.time()
     with _lock:
-        _pages[str(page_id)[:40]] = (time.time(), bool(hidden))
+        for k in [k for k, t in _gone.items() if now - t > 60]:
+            _gone.pop(k, None)
+        if hidden and pid in _gone:
+            return              # the "going to background" beacon of a page that already closed
+        _gone.pop(pid, None)    # a visible heartbeat (e.g. back/forward cache) brings it back
+        _pages[pid] = (now, bool(hidden))
         _state["seen"] = True
         _state["empty_since"] = None
 
 
 def bye(page_id):
+    pid = str(page_id)[:40]
     with _lock:
-        _pages.pop(str(page_id)[:40], None)
+        _pages.pop(pid, None)
+        _gone[pid] = time.time()
 
 
 _open = {}              # request id -> (path, started), for the counter and diagnostics
@@ -102,5 +112,6 @@ def _reset():
     """For tests: forget all pages."""
     with _lock:
         _pages.clear()
+        _gone.clear()
         _state.update(seen=False, empty_since=None, inflight=0, stopping=False)
         _open.clear()
