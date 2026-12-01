@@ -30,6 +30,12 @@ For offline use only; don't use the memory editor in online games.
 
 Needs Python 3.10+.
 
+**Windows:** double-click `start.bat`. The first time, it installs the
+requirements. Then it starts the dashboard and opens it in your browser. Keep its
+window open while you use the dashboard; close the window to stop it.
+
+**Any OS:**
+
 ```
 pip install -r requirements.txt
 python app.py
