@@ -423,7 +423,7 @@ def index():
 @app.post("/api/heartbeat")
 def api_heartbeat():
     data = request.get_json(force=True, silent=True) or {}
-    lifetime.heartbeat(data.get("page", ""), hidden=bool(data.get("hidden")))
+    lifetime.heartbeat(data.get("page", ""), hidden=bool(data.get("hidden")), revive=bool(data.get("revive")))
     return jsonify({"ok": True})
 
 

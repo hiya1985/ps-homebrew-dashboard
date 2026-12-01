@@ -184,12 +184,11 @@ def _stop_server():
 
 def _expire():
     now = time.time()
-    with _lock:
+    with _lock:          # decide and stop in one step, so a new share can't slip in between
         for t in [t for t, s in SHARES.items() if now - s["last"] > SHARE_IDLE]:
             SHARES.pop(t, None)
-        empty = not SHARES
-    if empty:
-        _stop_server()
+        if not SHARES:
+            _stop_server()
 
 
 # ----------------------------------------------------------------- endpoints
@@ -230,7 +229,8 @@ def api_rpi_install():
     with _lock:      # share first, so the server can't be stopped as "idle" while it starts
         SHARES[token] = {"path": path, "name": name, "size": os.path.getsize(path), "last": time.time(), "sent": 0}
     try:
-        ip, port = _ensure_server(console)
+        with _lock:
+            ip, port = _ensure_server(console)
     except OSError as e:
         with _lock:
             SHARES.pop(token, None)

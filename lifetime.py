@@ -26,15 +26,15 @@ _gone = {}              # page id -> when it said bye (a late "hidden" beacon mu
 _state = {"seen": False, "empty_since": None, "inflight": 0, "stopping": False}
 
 
-def heartbeat(page_id, hidden=False):
+def heartbeat(page_id, hidden=False, revive=False):
     pid = str(page_id)[:40]
     now = time.time()
     with _lock:
         for k in [k for k, t in _gone.items() if now - t > 60]:
             _gone.pop(k, None)
-        if hidden and pid in _gone:
-            return              # the "going to background" beacon of a page that already closed
-        _gone.pop(pid, None)    # a visible heartbeat (e.g. back/forward cache) brings it back
+        if pid in _gone and not revive:
+            return              # a late heartbeat/beacon from a page that already said goodbye
+        _gone.pop(pid, None)    # back/forward cache: the page really is open again
         _pages[pid] = (now, bool(hidden))
         _state["seen"] = True
         _state["empty_since"] = None

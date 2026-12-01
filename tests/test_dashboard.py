@@ -789,7 +789,9 @@ def test_late_hidden_beacon_does_not_revive_closed_page():
     L._reset()
     L.heartbeat("p"); L.bye("p"); L.heartbeat("p", hidden=True)     # beacons arrived out of order
     assert L.open_pages() == 0
-    L.heartbeat("p")                                                 # back/forward cache: visible again
+    L.heartbeat("p")                                                 # a late ordinary heartbeat: ignored
+    assert L.open_pages() == 0
+    L.heartbeat("p", revive=True)                                    # back/forward cache: open again
     assert L.open_pages() == 1
     L._reset()
 

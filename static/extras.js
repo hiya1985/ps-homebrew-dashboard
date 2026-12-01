@@ -468,8 +468,8 @@ async function refindCheat(id, btn){
 // The dashboard stops when its last page is closed (unless "Keep running in
 // the background" is on), so tell it this page is open, and when it closes.
 const PAGE_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
-function heartbeat(hidden){
-  fetch("/api/heartbeat", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({page:PAGE_ID, hidden:!!hidden})})
+function heartbeat(hidden, revive){
+  fetch("/api/heartbeat", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({page:PAGE_ID, hidden:!!hidden, revive:!!revive})})
     .then(() => { const b = document.getElementById("stoppedBanner"); if(b) b.remove(); })
     .catch(() => {
       // the dashboard isn't running any more (closed with its last page, or its window was closed)
@@ -495,7 +495,7 @@ window.addEventListener("pagehide", () => {
   LEAVING = true;
   try{ navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({page:PAGE_ID})], {type:"application/json"})); }catch(e){}
 });
-window.addEventListener("pageshow", e => { if(e.persisted){ LEAVING = false; heartbeat(false); } });   // back/forward cache
+window.addEventListener("pageshow", e => { if(e.persisted){ LEAVING = false; heartbeat(false, true); } });   // back/forward cache
 
 // ============================================================ PHONE ACCESS
 let ACC_TIMER = null;
