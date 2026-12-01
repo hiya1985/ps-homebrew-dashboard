@@ -927,29 +927,40 @@ def api_tools_delete():
 DISCOVER_PORTS = {2121: "GoldHEN FTP", 1337: "etaHEN FTP", 744: "PS4Debug"}
 
 
+LOADER_PORTS = {9090, 9020, 9021}             # binloaders: never connect except to send
+
+
+def _usable(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.version == 4 and a.is_private and not a.is_loopback and not a.is_link_local
+
+
 def _local_ipv4s():
-    ips = set()
+    """(main, others): the address of the adapter with the default route, and the
+    other private adapters (Hyper-V/WSL/VirtualBox/VPN), which are only scanned
+    when nothing is found on the main one."""
+    main = None
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("10.255.255.255", 1))       # no packet is sent; picks the LAN interface
-        ips.add(s.getsockname()[0])
+        main = s.getsockname()[0]
         s.close()
     except OSError:
         pass
+    others = set()
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ips.add(info[4][0])
+            others.add(info[4][0])
     except OSError:
         pass
-    out = []
-    for ip in ips:
-        try:
-            a = ipaddress.ip_address(ip)
-        except ValueError:
-            continue
-        if a.is_private and not a.is_loopback and not a.is_link_local:
-            out.append(ip)
-    return sorted(out)
+    main = main if main and _usable(main) else None
+    others = sorted(ip for ip in others if _usable(ip) and ip != main)
+    if not main and others:
+        main = others.pop(0)
+    return main, others
 
 
 def _probe(ip, port, timeout=0.4):
@@ -968,16 +979,11 @@ def _probe(ip, port, timeout=0.4):
         return False, ""
 
 
-def discover_consoles(extra_ips=()):
-    """Scan the /24 network(s) of this PC for consoles running homebrew services."""
-    mine = _local_ipv4s()
-    hosts = set(extra_ips)
-    for ip in mine:
-        net = ipaddress.ip_network(ip + "/24", strict=False)
-        hosts.update(str(h) for h in net.hosts())
-    hosts -= set(mine)
+def _scan(hosts):
     jobs = [(h, p) for h in sorted(hosts) for p in DISCOVER_PORTS]
     found = {}
+    if not jobs:
+        return found
     with concurrent.futures.ThreadPoolExecutor(max_workers=128) as ex:
         for (h, p), (ok, banner) in zip(jobs, ex.map(lambda hp: _probe(*hp), jobs)):
             if ok:
@@ -985,19 +991,41 @@ def discover_consoles(extra_ips=()):
                 d["ports"][p] = DISCOVER_PORTS[p]
                 if banner and not d["banner"]:
                     d["banner"] = banner
+    return found
+
+
+def _guess(ports, banner):
+    b = banner.lower()
+    if 744 in ports or "goldhen" in b:
+        return "ps4"                     # PS4Debug and GoldHEN only exist on PS4
+    if "ps5" in b or "etahen" in b or "ftpsrv" in b:
+        return "ps5"
+    return ""                            # e.g. plain FTP on 2121: could be either
+
+
+def discover_consoles(extra_ips=()):
+    """Scan this PC's network (/24 of the main adapter) for consoles running
+    homebrew services. Other adapters are only tried if nothing was found."""
+    main, others = _local_ipv4s()
+    extra = {ip for ip in extra_ips if _usable(ip)}
+
+    def net_hosts(ip):
+        return {str(h) for h in ipaddress.ip_network(ip + "/24", strict=False).hosts()}
+
+    mine = {main, *others} - {None}
+    scanned = [main] if main else []
+    found = _scan(((net_hosts(main) if main else set()) | extra) - mine)
+    if not found and others:
+        scanned += others
+        found = _scan(set().union(*(net_hosts(o) for o in others)) - mine - extra)
     out = []
     for d in found.values():
         ports = d["ports"]
-        if 744 in ports or 2121 in ports:
-            guess = "ps4"                         # PS4Debug / GoldHEN only exist on PS4
-        elif "ps5" in d["banner"].lower() or "etahen" in d["banner"].lower():
-            guess = "ps5"
-        else:
-            guess = ""
-        out.append({**d, "ports": {str(k): v for k, v in sorted(ports.items())}, "guess": guess,
+        out.append({**d, "ports": {str(k): v for k, v in sorted(ports.items())},
+                    "guess": _guess(ports, d["banner"]),
                     "ftp_port": 2121 if 2121 in ports else 1337 if 1337 in ports else None})
-    out.sort(key=lambda d: tuple(int(x) for x in d["ip"].split(".")))
-    return mine, out
+    out.sort(key=lambda d: ipaddress.ip_address(d["ip"]))
+    return scanned, out
 
 
 @bp.get("/api/discover")
@@ -1023,12 +1051,23 @@ def api_setup_test():
         ipaddress.ip_address(ip)
     except ValueError:
         return err("enter an IP address like 192.168.1.20")
+    blocked = set(LOADER_PORTS)
+    for t in ("ps4", "ps5"):
+        try:
+            blocked.add(int(C.tgt_cfg(t).get("payload_port") or 0))
+        except Exception:
+            pass
     res = {}
     for key in ("ftp_port", "ps4debug_port"):
         try:
             port = int(data.get(key) or 0)
         except (TypeError, ValueError):
             port = 0
+        if port in blocked:
+            return err(f"port {port} is a payload loader port, not FTP. Testing it would "
+                       f"send it an empty payload. FTP is usually 2121 (GoldHEN) or 1337 (etaHEN).")
+        if not 0 <= port <= 65535:
+            return err(f"port {port} is out of range")
         if port:
             ok, banner = _probe(ip, port, timeout=2)
             res[key] = {"port": port, "open": ok, "banner": banner}
@@ -1043,8 +1082,17 @@ _update_lock = threading.Lock()
 UPDATE_EVERY = 6 * 3600
 
 
+UPDATE_RETRY = 30 * 60          # after a failed check (offline, rate limited)
+
+
 def _vtuple(v):
-    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+    """'1.3.0' -> (1, 3, 0, 1); '1.3.0-beta2' -> (1, 3, 0, 0): a pre-release sorts
+    before the final release of the same number."""
+    m = re.match(r"\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)", str(v or ""))
+    if not m:
+        return (0, 0, 0, 0)
+    nums = tuple(int(x or 0) for x in m.groups()[:3])
+    return nums + (0 if m.group(4).strip() else 1,)
 
 
 @bp.get("/api/update")
@@ -1054,7 +1102,10 @@ def api_update():
         return jsonify({"ok": True, "enabled": False, "current": C.VERSION})
     force = request.args.get("force") == "1"
     with _update_lock:
-        if force or not _update["data"] or time.time() - _update["at"] > UPDATE_EVERY:
+        age = time.time() - _update["at"]
+        due = age > (UPDATE_EVERY if _update["data"] else UPDATE_RETRY)
+        if force or due:
+            _update["at"] = time.time()          # also after a failure: don't retry on every page load
             try:
                 req = urllib.request.Request(
                     f"https://api.github.com/repos/{C.REPO}/releases/latest",
@@ -1062,14 +1113,18 @@ def api_update():
                              "User-Agent": "ps-homebrew-dashboard"})
                 with urllib.request.urlopen(req, timeout=6) as r:
                     rel = json.loads(r.read().decode("utf-8"))
-                _update["data"] = {"latest": rel.get("tag_name", "").lstrip("v"),
-                                   "url": rel.get("html_url", ""), "name": rel.get("name", "")}
-                _update["at"] = time.time()
+                if not isinstance(rel, dict):
+                    raise ValueError("unexpected reply")
+                _update["data"] = {"latest": str(rel.get("tag_name") or "").lstrip("v"),
+                                   "url": str(rel.get("html_url") or "")}
+                _update["error"] = None
             except Exception as e:
-                return jsonify({"ok": False, "enabled": True, "current": C.VERSION,
-                                "error": f"couldn't reach GitHub: {e}"})
+                _update["error"] = f"couldn't reach GitHub: {e}"
+        if not _update["data"]:
+            return jsonify({"ok": False, "enabled": True, "current": C.VERSION,
+                            "error": _update.get("error") or "not checked yet"})
         d = dict(_update["data"])
-    newer = _vtuple(d["latest"]) > _vtuple(C.VERSION)
+    newer = bool(d["latest"]) and _vtuple(d["latest"]) > _vtuple(C.VERSION)
     url = d["url"] if d["url"].startswith(f"https://github.com/{C.REPO}/") else f"https://github.com/{C.REPO}/releases/latest"
     return jsonify({"ok": True, "enabled": True, "current": C.VERSION, "latest": d["latest"],
                     "newer": newer, "url": url})

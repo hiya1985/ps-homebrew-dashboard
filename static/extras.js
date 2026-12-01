@@ -238,12 +238,16 @@ function applyTheme(){
   $("themeBtn").title = "Theme: " + t + " (click to change)";
 }
 async function cycleTheme(){
+  if(!CFG || !CFG.app) return;            // settings not loaded yet
   const next = {auto:"dark", dark:"light", light:"auto"}[themeSetting()];
   CFG.app.theme = next; applyTheme();
   await postJSON("/api/config", {app:{theme:next}});
   if($("app_theme")) $("app_theme").value = next;
 }
-matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if(themeSetting()==="auto") applyTheme(); });
+(() => {   // follow the system theme while on "auto" (older Safari only has addListener)
+  const mq = matchMedia("(prefers-color-scheme: light)"), fn = () => { if(CFG && themeSetting()==="auto") applyTheme(); };
+  try{ mq.addEventListener ? mq.addEventListener("change", fn) : mq.addListener(fn); }catch(e){}
+})();
 
 // ============================================================ UPDATE CHECK
 async function checkUpdate(force){
@@ -294,7 +298,7 @@ function openSetup(){
   const c = CFG[SU_TARGET]; $("suIp").value = CFG.app.setup_done ? c.ip : ""; $("suFtp").value = c.ftp_port;
 }
 function suSelect(t){
-  SU_TARGET = t;
+  SU_TARGET = t; $("suHint").textContent = "";
   $("suTarget").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
   $("suFtp").value = (CFG[t] && CFG.app.setup_done) ? CFG[t].ftp_port : SU_DEFAULT_FTP[t];
 }
@@ -312,8 +316,10 @@ async function setupFind(){
 function suPick(i){
   const c = SU_FOUND[i]; $("suIp").value = c.ip;
   if(c.ftp_port) $("suFtp").value = c.ftp_port;
-  if(c.guess && c.guess !== SU_TARGET) suSelect(c.guess), $("suFtp").value = c.ftp_port || $("suFtp").value;
   $("suFound").querySelectorAll("button").forEach(b => b.classList.toggle("sel", +b.dataset.i === i));
+  // never switch the console the user picked; just point out a likely mismatch
+  $("suHint").textContent = c.guess && c.guess !== SU_TARGET
+    ? `This looks like a ${c.guess.toUpperCase()}. If so, pick ${c.guess.toUpperCase()} in step 1.` : "";
   setupTest();
 }
 async function setupTest(){

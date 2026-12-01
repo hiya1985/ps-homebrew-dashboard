@@ -214,6 +214,7 @@
       <input type="text" id="suFtp" placeholder="FTP port" style="min-width:0;width:100px">
       <button class="ghost" onclick="setupTest()" style="padding:8px 14px;border-radius:8px;cursor:pointer">Test</button>
     </div>
+    <div class="note" id="suHint"></div>
     <div class="testres" id="suTest"></div>
     <p class="note" style="margin:10px 0 0">Find the IP on the console in Settings → Network → View Connection Status if the search doesn't find it.</p>
 
@@ -622,7 +623,8 @@ async function refreshStatus(){
   let html="<div class='stat'><div class='k'>IP</div><div class='v'>"+escH(r.ip)+"</div></div>";
   for(const [k,info] of Object.entries(r.ports)){
     let dot,txt;
-    if(info.sendonly){ dot="idle"; txt="send-only"; }      // binloader: not probed
+    if(info.disabled){ dot="idle"; txt="off"; }            // port 0 in Settings
+    else if(info.sendonly){ dot="idle"; txt="send-only"; } // binloader: not probed
     else if(info.open){ dot="up"; txt="open"; }
     else { dot="down"; txt="closed"; }
     html+="<div class='stat'><div class='k'>"+k.replace('_port','')+" ("+info.port+")</div>"
@@ -898,6 +900,6 @@ async function saveSettings(){
 // init
 loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); });
 </script>
-<script src="/static/extras.js?v=13"></script>
+<script src="/static/extras.js?v=14"></script>
 </body>
 </html>

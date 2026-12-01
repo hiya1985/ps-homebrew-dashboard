@@ -346,9 +346,12 @@ def api_status():
     except ValueError as e:
         return err(e)
     ports = {}
+    loader = {9090, 9020, 9021, int(c.get("payload_port") or 0)}
     for key in c:
         if key.endswith("_port"):
-            if key == "payload_port":
+            if not int(c[key] or 0):
+                ports[key] = {"port": 0, "open": None, "disabled": True}     # 0 = not used
+            elif key == "payload_port" or int(c[key]) in loader:
                 # The binloader is a one-shot payload receiver: ANY connection is
                 # treated as an incoming ELF, so a probe would consume/close its
                 # listener. Never auto-probe it -- report as send-only.
