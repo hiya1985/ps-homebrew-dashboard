@@ -360,6 +360,76 @@ window.onConfig = () => {
 };
 if(CFG) window.onConfig();   // config arrived before this script finished loading
 
+// ============================================================ POINTER SCAN
+let PTR = null, PTR_CTRL = null, PTR_RESULTS = [];
+function ptrText(p){ const o = p.offsets; return `[${p.module}+${p.offset}]` + o.map((x, i) => i === o.length - 1 ? ` → +${x}` : ` → [+${x}]`).join(""); }
+function ptrBusy(on){ $("ptrMapBtn").disabled = on; $("ptrStopBtn").disabled = !on; $("ptrBarWrap").classList.toggle("hidden", !on);
+  $("ptrFindBtn").disabled = on || !PTR; $("ptrCheckBtn").disabled = on || !PTR; }
+async function ptrBuildMap(){
+  if(PTR_CTRL) return;
+  const pid = $("ptrPid").value.trim() || $("scanPid").value.trim() || $("memPid").value.trim();
+  if(!/^\d+$/.test(pid)){ $("ptrMapStatus").textContent = "enter the game's PID (Process list → use PID)"; return; }
+  $("ptrPid").value = pid; PTR = null; PTR_RESULTS = []; $("ptrRows").innerHTML = "";
+  const ctrl = new AbortController(); PTR_CTRL = ctrl; ptrBusy(true); $("ptrBar").style.width = "0%";
+  try{
+    await streamJSON("/api/ps4/pointers/map", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({pid}), signal:ctrl.signal}, m => {
+      if(m.progress){ const p = m.progress; $("ptrBar").style.width = (p.done/p.total*100).toFixed(1)+"%";
+        $("ptrMapStatus").textContent = `reading ${p.region}… ${SZ(p.done)} of ${SZ(p.total)} · ${p.pointers.toLocaleString()} pointers · ${p.secs}s`; }
+      else if(m.done){ const d = m.done;
+        if(!d.ok){ $("ptrMapStatus").textContent = "error: "+d.error; return; }
+        PTR = {...d, pid};
+        $("ptrMapStatus").textContent = `pointer map ready: ${d.pointers.toLocaleString()} pointers in ${SZ(d.scanned)}, ${d.modules} modules · ${d.secs}s`
+          + (d.truncated ? " (stopped at the size limit)" : "");
+        if(!$("ptrNewPid").value) $("ptrNewPid").value = pid; }
+    });
+  }catch(e){ $("ptrMapStatus").textContent = e.name === "AbortError" ? "stopped" : "error: "+e; }
+  finally{ PTR_CTRL = null; ptrBusy(false); }
+}
+function ptrStop(){ if(PTR_CTRL) PTR_CTRL.abort(); }
+function ptrRender(list, note){
+  PTR_RESULTS = list;
+  $("ptrStatus").textContent = note;
+  $("ptrRows").innerHTML = list.map((p, i) => `<tr><td class="mono">${H(p.text)}</td>
+    <td style="white-space:nowrap"><button class="ghost mini" onclick="ptrSave(${i})">☆ Save</button>
+    <button class="ghost mini" onclick="navigator.clipboard && navigator.clipboard.writeText(PTR_RESULTS[${i}].text)">Copy</button></td></tr>`).join("")
+    || "<tr><td colspan=2 class='muted'>no paths. Try a larger depth or max offset.</td></tr>";
+}
+async function ptrFind(){
+  if(!PTR) return;
+  const addr = $("ptrAddr").value.trim(); if(!addr){ $("ptrAddr").focus(); return; }
+  $("ptrFindBtn").disabled = true; $("ptrStatus").textContent = "searching…";
+  try{
+    const r = await postJSON("/api/ps4/pointers/search", {id:PTR.id, addr, depth:$("ptrDepth").value, max_offset:$("ptrMaxOff").value});
+    if(!r.ok){ $("ptrStatus").textContent = "error: "+r.error; return; }
+    ptrRender(r.results, `${r.count.toLocaleString()} path${r.count==1?"":"s"}${r.capped ? " (first 2000)" : ""} in ${r.secs}s`
+      + (r.count > 1 ? ". Restart the game, find the value again, then keep only the paths that still lead to it." : ""));
+  }finally{ $("ptrFindBtn").disabled = !PTR; }
+}
+async function ptrCheck(){
+  if(!PTR) return;
+  const pid = $("ptrNewPid").value.trim(), addr = $("ptrNewAddr").value.trim();
+  if(!/^\d+$/.test(pid) || !addr){ $("ptrStatus").textContent = "enter the new PID and the value's new address"; return; }
+  $("ptrCheckBtn").disabled = true; $("ptrStatus").textContent = "checking every path…";
+  try{
+    const r = await postJSON("/api/ps4/pointers/check", {id:PTR.id, pid, addr});
+    if(!r.ok){ $("ptrStatus").textContent = "error: "+r.error; return; }
+    ptrRender(r.results, `${r.count} of ${r.before} paths still lead to ${addr}` + (r.count ? ". ☆ Save one to Saved addresses." : ""));
+  }finally{ $("ptrCheckBtn").disabled = !PTR; }
+}
+async function ptrSave(i){
+  const p = PTR_RESULTS[i]; if(!p) return;
+  const pid = $("ptrNewPid").value.trim() || PTR.pid, addr = $("ptrNewAddr").value.trim() || $("ptrAddr").value.trim();
+  const r = await postJSON("/api/cheats/add", {pid, addr, type:$("scanType").value || "i32", label:"via "+p.module, pointer:{module:p.module, offset:p.offset, offsets:p.offsets}});
+  $("ptrStatus").textContent = r.ok ? "saved to Saved addresses. After a restart, put the new PID in and press ↻ Re-find." : "error: "+r.error;
+  loadCheats(true);
+}
+async function refindCheat(id, btn){
+  const pid = btn.closest("tr").querySelector(".cpid").value.trim();
+  const r = await postJSON("/api/cheats/refind", {id, pid});
+  $("cheatMsg").textContent = r.ok ? r.message : "error: "+r.error;
+  loadCheats(true);
+}
+
 // ============================================================ AUTOMATIC SAVE BACKUPS
 let AB = null, AB_TIMER = null;
 async function loadAutoBackup(){
@@ -777,7 +847,7 @@ async function loadCheats(live){
       <td class="mono cur ${it.frozen ? "frz" : ""}">${H(it.current ?? "")}</td>
       <td style="white-space:nowrap"><input type="text" class="setv" value="${H(it.value || "")}" placeholder="value"> <button class="act mini" onclick="setCheat('${it.id}',this)">Set</button></td>
       <td><input type="checkbox" class="frzbox" ${it.frozen ? "checked" : ""} onchange="freezeCheat('${it.id}',this)"></td>
-      <td style="white-space:nowrap"><button class="ghost mini" onclick="viewCheat('${it.id}')">View</button>
+      <td style="white-space:nowrap">${it.pointer ? `<button class="ghost mini" title="${H(ptrText(it.pointer))}: follow this path in the PID on the left" onclick="refindCheat('${it.id}',this)">↻ Re-find</button> ` : ""}<button class="ghost mini" onclick="viewCheat('${it.id}')">View</button>
         <button class="ghost danger mini" onclick="delCheat('${it.id}')">✕</button></td></tr>`).join("")
       || "<tr><td colspan=8 class='muted'>nothing saved yet. Use ☆ Save on a search result or in the editor.</td></tr>";
   }

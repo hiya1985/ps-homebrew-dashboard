@@ -52,6 +52,8 @@ def init(app, ctx):
     for sub in ("payloads", "backups", "cache/icons"):
         (DATA / sub).mkdir(parents=True, exist_ok=True)
     app.register_blueprint(bp)
+    import pointers                        # pointer scan (its own module; needs the helpers above)
+    pointers.init(app)
     WATCH.start()
     # never resume freezes after a restart: PIDs change, and a stale PID could
     # point at a different process by now
@@ -2277,6 +2279,31 @@ def api_ps4_undo():
     return jsonify({"ok": True})
 
 
+FREEZE_PROOF_SECS = 120
+
+
+def _recently_written(pid, addr, blob):
+    """True if `blob` was written to pid/addr through _checked_write in the
+    last couple of minutes (and not undone)."""
+    try:
+        want_addr = int(str(addr), 16) if str(addr).lower().startswith("0x") else int(addr)
+    except ValueError:
+        return False
+    cutoff = datetime.now().timestamp() - FREEZE_PROOF_SECS
+    with _write_lock:
+        for w in reversed(WRITES):
+            try:
+                t = datetime.fromisoformat(w["t"]).timestamp()
+            except ValueError:
+                continue
+            if t < cutoff:
+                break
+            if (w["pid"] == int(pid) and int(w["addr"], 16) == want_addr and not w["undone"]
+                    and w["new"] == bytes(blob).hex()):
+                return True
+    return False
+
+
 # ---- cheat list (saved addresses) + freeze ---------------------------------
 _cheat_lock = threading.Lock()
 
@@ -2339,6 +2366,14 @@ def api_cheats_add():
     item = {"id": uuid.uuid4().hex[:8], "label": str(data.get("label") or f"0x{addr:X}")[:60],
             "pid": pid, "addr": f"0x{addr:X}", "type": vtype, "frozen": False, "value": "",
             "size": size, "added": datetime.now().isoformat(timespec="seconds")}
+    if data.get("pointer"):
+        import pointers
+        try:
+            ch = pointers.parse_chain(data["pointer"])
+        except ValueError as e:
+            return err(str(e))
+        item["pointer"] = {"module": ch["module"], "offset": f"0x{ch['offset']:X}",
+                           "offsets": [f"0x{o:X}" for o in ch["offsets"]]}
     with _cheat_lock:
         items = read_cheats()
         if any(i["pid"] == pid and i["addr"] == item["addr"] and i["type"] == vtype for i in items):
@@ -2375,9 +2410,14 @@ def api_cheats_update():
             if want:
                 val = str(data.get("value", it.get("value", ""))).strip()
                 try:
-                    encode_value(it["type"], val)
+                    blob = encode_value(it["type"], val)
                 except ValueError as e:
                     return err(f"freeze value: {e}")
+                # The freezer writes without asking, so only freeze a value that was
+                # just written to this exact place through the checked write (game
+                # check, code check, confirmation). The page always does that first.
+                if not _recently_written(it["pid"], it["addr"], blob):
+                    return err("write this value once first (Set), so the safety checks run, then freeze it", 409)
                 it["value"] = val
             it["frozen"] = want
         write_cheats(items)
@@ -2386,6 +2426,46 @@ def api_cheats_update():
     if unfrozen:
         out["message"] = "PID changed, so the freeze was turned off. Tick Freeze again to check and write to the new PID."
     return jsonify(out)
+
+
+@bp.post("/api/cheats/refind")
+def api_cheats_refind():
+    """Follow a saved pointer path in a (new) process and move the saved
+    address there. A frozen entry is unfrozen: the new address hasn't been
+    through the checked write yet."""
+    import pointers
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        pid = int(data.get("pid"))
+    except (TypeError, ValueError):
+        return err("PID must be a number")
+    with _cheat_lock:
+        it = next((i for i in read_cheats() if i["id"] == data.get("id")), None)
+    if not it or not it.get("pointer"):
+        return err("no pointer path saved for this address", 404)
+    try:
+        chain = pointers.parse_chain(it["pointer"])
+        addr = C.run_async(pointers.resolve(pointers._new_ps4(), pid, chain), 15)
+    except ValueError as e:
+        return err(str(e))
+    except Exception as e:
+        return C.ps4dbg_err(e)
+    if addr is None:
+        return err(f"the path doesn't lead anywhere in PID {pid}: is the game running and in the same state?", 404)
+    with _cheat_lock:
+        items = read_cheats()
+        it = next((i for i in items if i["id"] == data.get("id")), None)
+        if not it:
+            return err("not found", 404)
+        moved = it["pid"] != pid or it["addr"] != f"0x{addr:X}"
+        was_frozen = bool(it.get("frozen")) and moved
+        it["pid"], it["addr"] = pid, f"0x{addr:X}"
+        if was_frozen:
+            it["frozen"] = False
+        write_cheats(items)
+        FREEZER.reload(items)
+    msg = f"found at 0x{addr:X} in PID {pid}" + ("; the freeze was turned off, tick Freeze again" if was_frozen else "")
+    return jsonify({"ok": True, "addr": f"0x{addr:X}", "pid": pid, "message": msg})
 
 
 @bp.post("/api/cheats/delete")

@@ -235,7 +235,29 @@ def test_pid_change_unfreezes(client, base):
     assert r["ok"] and not F.read_cheats()[0]["frozen"] and not F.FREEZER.items and "message" in r
 
 
+def _prove_write(pid, addr, blob):
+    """Record a checked write, like the page does before freezing."""
+    with F._write_lock:
+        F.WRITES.append({"id": "w" + addr, "t": F.datetime.now().isoformat(timespec="seconds"), "pid": pid,
+                         "addr": addr, "type": "u8", "old": "00", "new": blob.hex(), "process": "eboot.bin",
+                         "title_id": "", "undone": False})
+
+
+def test_freeze_requires_a_checked_write_first(client, base):
+    F.write_cheats([{"id": "q", "pid": 7, "addr": "0x1100", "type": "u8", "frozen": False, "value": "", "label": "q"}])
+    r = client.post("/api/cheats/update", base_url=base, json={"id": "q", "frozen": True, "value": "1"})
+    assert r.status_code == 409 and not F.read_cheats()[0]["frozen"] and not F.FREEZER.items
+    _prove_write(7, "0x1100", b"\x02")                       # a different value does not count
+    r = client.post("/api/cheats/update", base_url=base, json={"id": "q", "frozen": True, "value": "1"})
+    assert r.status_code == 409
+    _prove_write(7, "0x1100", b"\x01")
+    r = client.post("/api/cheats/update", base_url=base, json={"id": "q", "frozen": True, "value": "1"})
+    assert r.get_json()["ok"] and F.read_cheats()[0]["frozen"]
+
+
 def test_freezer_matches_file_under_overlapping_requests(client, base):
+    for i in range(6):
+        _prove_write(1, f"0x{16 * i + 16:X}", b"\x01")
     F.write_cheats([{"id": f"c{i}", "pid": 1, "addr": f"0x{16 * i + 16:X}", "type": "u8", "frozen": False,
                      "value": "1", "label": "x"} for i in range(6)])
     ts = [threading.Thread(target=lambda i=i: client.post("/api/cheats/update", base_url=base,
@@ -333,3 +355,41 @@ def test_console_start_runs_autobackup(monkeypatch):
     monkeypatch.setattr(w, "enabled", lambda: False)                  # auto-send off: only backups
     w.fire()
     assert ran == ["console started"] and w.active()
+
+
+# ---------------------------------------------------------------- pointer scan
+def test_pointer_search_and_resolve():
+    import numpy as np
+    import pointers as P
+    # eboot.bin at 0x1000; heap A at 0x100000; heap B at 0x200000
+    # [eboot+0x10] = 0x100100 ; [0x100110] = 0x200000 ; target = 0x200040
+    mem = {0x1010: 0x100100, 0x100110: 0x200000, 0x100500: 0x200030, 0x300000: 0x200040}
+    addrs = np.array(list(mem), dtype=np.uint64); vals = np.array(list(mem.values()), dtype=np.uint64)
+    o = np.argsort(vals); addrs, vals = addrs[o], vals[o]
+    ranges = [(0x1000, 0x2000, "eboot.bin")]
+    res = P.find_paths(addrs, vals, ranges, {"eboot.bin": 0x1000}, 0x200040, max_depth=3, max_offset=0x100)
+    assert {"module": "eboot.bin", "offset": 0x10, "offsets": [0x10, 0x40]} in res
+    # no path from a heap-only pointer chain (0x300000 isn't in a module)
+    assert all(r["module"] == "eboot.bin" for r in res)
+
+    class Fake:
+        async def get_process_maps(self, pid):
+            return [NS(start=0x1000, end=0x2000, prot=3, name="eboot.bin")]
+        async def read_memory(self, pid, a, n):
+            return mem.get(a, 0).to_bytes(8, "little")
+    monkey_name = F.C.map_name
+    F.C.map_name = lambda m: m.name
+    try:
+        assert asyncio.run(P.resolve(Fake(), 1, {"module": "eboot.bin", "offset": 0x10, "offsets": [0x10, 0x40]})) == 0x200040
+        assert asyncio.run(P.resolve(Fake(), 1, {"module": "libc.prx", "offset": 0, "offsets": [0]})) is None
+    finally:
+        F.C.map_name = monkey_name
+
+
+def test_pointer_chain_parsing():
+    import pointers as P
+    assert P.parse_chain({"module": "eboot.bin", "offset": "0x10", "offsets": ["0x8", 16]}) == \
+        {"module": "eboot.bin", "offset": 16, "offsets": [8, 16]}
+    for bad in ({}, {"module": "x", "offset": 0, "offsets": []}, {"module": "x", "offset": -1, "offsets": [1]}):
+        with pytest.raises(ValueError):
+            P.parse_chain(bad)

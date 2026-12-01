@@ -423,6 +423,35 @@
         <div class="row" style="margin-top:8px"><button class="ghost" onclick="scanPage(-1)">◀</button><span class="muted" id="scanPageInfo"></span><button class="ghost" onclick="scanPage(1)">▶</button></div>
       </div>
       <div class="card">
+        <h2>Pointer scan <span class="muted">a path to a value that survives a game restart</span></h2>
+        <p class="muted" style="margin-top:-6px">Addresses change every time a game starts. A pointer path starts from the game's program
+          (fixed) and follows pointers to the value, so it can find the value again later.
+          1) Find the value with Memory search. 2) Build the pointer map (reads the game's memory once, a few minutes).
+          3) Find paths to the address. 4) Restart the game, find the value again, and keep only the paths that still lead to it.</p>
+        <div class="row">
+          <label style="min-width:auto">PID</label><input type="text" id="ptrPid" style="min-width:0;width:70px" inputmode="numeric" autocomplete="off">
+          <button class="act" id="ptrMapBtn" onclick="ptrBuildMap()">Build pointer map</button>
+          <button class="ghost" id="ptrStopBtn" onclick="ptrStop()" disabled>Stop</button>
+          <span class="muted" id="ptrMapStatus">no pointer map yet</span>
+        </div>
+        <div class="bar hidden" id="ptrBarWrap"><div id="ptrBar"></div></div>
+        <div class="row">
+          <label style="min-width:auto">Address</label><input type="text" id="ptrAddr" placeholder="0x… from Memory search" style="min-width:0;width:170px" autocomplete="off">
+          <button class="ghost mini" onclick="$('ptrAddr').value=$('edAddr').value" title="the address in the editor above">use editor address</button>
+          <label style="min-width:auto">Depth</label><select id="ptrDepth"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+          <label style="min-width:auto">Max offset</label><input type="text" id="ptrMaxOff" value="0x1000" style="min-width:0;width:80px">
+          <button class="act" id="ptrFindBtn" onclick="ptrFind()" disabled>Find paths</button>
+        </div>
+        <div class="row">
+          <span class="muted">After a restart:</span>
+          <label style="min-width:auto">new PID</label><input type="text" id="ptrNewPid" style="min-width:0;width:70px" inputmode="numeric">
+          <label style="min-width:auto">new address</label><input type="text" id="ptrNewAddr" placeholder="0x…" style="min-width:0;width:170px">
+          <button class="ghost" id="ptrCheckBtn" onclick="ptrCheck()" disabled style="padding:8px 14px;border-radius:8px;cursor:pointer">Keep paths that still lead there</button>
+        </div>
+        <div class="muted" id="ptrStatus"></div>
+        <div style="max-height:320px;overflow:auto"><table><thead><tr><th>Path</th><th></th></tr></thead><tbody id="ptrRows"></tbody></table></div>
+      </div>
+      <div class="card">
         <h2>Notifications</h2>
         <div class="row">
           <input type="text" id="notifyText" placeholder="message to show on the PS4" style="flex:1;min-width:260px" maxlength="200" autocomplete="off">
@@ -951,6 +980,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=19"></script>
+<script src="/static/extras.js?v=20"></script>
 </body>
 </html>
