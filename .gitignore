@@ -1,0 +1,10 @@
+# Personal settings and data (created on first run)
+config.json
+data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.bin
+*.elf
+*.pkg

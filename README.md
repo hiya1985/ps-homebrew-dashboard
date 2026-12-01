@@ -1,0 +1,72 @@
+# PS Homebrew Dashboard
+
+A local web control panel for your **own jailbroken PS4 / PS5**. It runs on your PC
+and talks to the console over your LAN using homebrew services that are already
+running on it (GoldHEN / etaHEN FTP, a payload loader, PS4Debug).
+
+It is **not** a jailbreak or an exploit: the console must already be running a HEN.
+For offline use only; don't use the memory editor in online games.
+
+## Features
+
+| Tool | PS4 | PS5 | How |
+|------|-----|-----|-----|
+| Connection status (port probes) | ✅ | ✅ | TCP connect test |
+| Payload / ELF sender, favourites, auto-send when the console boots | ✅ | ✅* | raw TCP to loader port |
+| FTP file manager (browse, upload, download, delete, mkdir, filter, recursive search) | ✅ | ✅ | `ftplib` |
+| Installed games & apps (title, version, update, size, icon) | ✅ | — | FTP, reads `app.pkg` headers |
+| Save backup / restore (zip on this PC, automatic backup before restore) | ✅ | — | FTP |
+| Package browser + upload to `/data/pkg` (firmware check, progress, cancel) | ✅ | ✅ | FTP |
+| Storage overview | ✅ | — | FTP |
+| Activity log | ✅ | ✅ | `data/activity.json` |
+| Process list, kernel base, notifications, reboot | ✅ | — | PS4Debug |
+| Memory hex view, memory map, region paging and download | ✅ | — | PS4Debug |
+| Memory search (int, float, text, bytes; first scan + narrow down) | ✅ | — | PS4Debug + numpy |
+| Memory editor: write values, saved addresses, freeze, undo, write history | ✅ | — | PS4Debug |
+
+\* auto-send is PS4 only.
+
+## Run
+
+Needs Python 3.10+.
+
+```
+pip install -r requirements.txt
+python app.py
+```
+
+Then open http://127.0.0.1:8777
+
+## Configure
+
+Open **Settings** and set your console's IP and ports (saved to `config.json`,
+created on first run). Typical ports:
+
+- **PS4 (GoldHEN)**: FTP `2121`, payload loader `9090`, PS4Debug `744`
+- **PS4 / PS5 (etaHEN)**: FTP `1337`, payload `9020` / `9021`
+
+Also in Settings: your console **firmware** (used to check whether a package will
+run) and the **package folders** on this PC to list `.pkg` files from.
+
+Everything the dashboard stores (save backups, payload favourites, saved
+addresses, activity log, icon cache) lives in the `data/` folder next to `app.py`.
+
+## PS4Debug notes
+
+- Load the PS4Debug payload first (Payload sender, or as a GoldHEN plugin).
+- PS4Debug serves **one client at a time**, so the dashboard keeps a single shared
+  connection. Close other PS4Debug tools (PS4 Cheater, etc.) while using it.
+- The memory editor is locked until you tick *I understand*. Writes to system
+  processes or code regions ask for confirmation, and every write is read back to
+  verify it. Back up your saves before editing a game.
+
+## Security
+
+- The server only listens on `127.0.0.1`, so it isn't exposed to your network.
+- Requests from other websites are rejected (Host, Origin and `Sec-Fetch-Site`
+  checks), so a web page open in your browser can't drive the dashboard.
+- FTP logs in anonymously, as PS4/PS5 homebrew FTP servers need no credentials.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -1,0 +1,1780 @@
+"""Extra dashboard features, registered as a Flask blueprint by app.py.
+
+  * activity log         - every notification / payload / reboot / restore is recorded
+  * memory search        - read-only value scan + narrow-down over PS4Debug
+  * installed games      - /user/app titles, versions, sizes, icons (read from app.pkg over FTP)
+  * package upload       - local .pkg browser with header checks, streamed FTP upload
+  * save backup/restore  - zip a game's encrypted save folder to the PC and put it back
+  * payload favourites   - stored payloads, one-click send, auto-send when the console boots
+  * storage overview     - what is using space on the console
+
+Everything talks to the console through the helpers app.py hands to init().
+"""
+import asyncio
+import ftplib
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import threading
+import time
+import uuid
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+from flask import Blueprint, Response, jsonify, request, send_file
+
+try:
+    import numpy as np
+except Exception:  # pragma: no cover
+    np = None
+
+bp = Blueprint("features", __name__)
+C = SimpleNamespace()          # helpers from app.py, filled by init()
+DATA = None                    # <app>/data
+
+
+def init(app, ctx):
+    global DATA
+    for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
+              "save_config", "parse_ls_line", "probe_port", "send_payload_blob",
+              "map_name", "prot_str", "find_region", "run_async", "APP_DIR"):
+        setattr(C, k, ctx[k])
+    DATA = Path(C.APP_DIR) / "data"
+    for sub in ("payloads", "backups", "cache/icons"):
+        (DATA / sub).mkdir(parents=True, exist_ok=True)
+    app.register_blueprint(bp)
+    WATCH.start()
+    # never resume freezes after a restart: PIDs change, and a stale PID could
+    # point at a different process by now
+    items = read_cheats()
+    if any(i.get("frozen") for i in items):
+        for i in items:
+            i["frozen"] = False
+        write_cheats(items)
+
+
+def err(msg, code=400):
+    return C.err(msg, code)
+
+
+def ndjson(gen):
+    return Response(gen, mimetype="application/x-ndjson",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def jl(obj):
+    return json.dumps(obj) + "\n"
+
+
+def fmt_fw(v):
+    """param.sfo SYSTEM_VER (0x09008000) -> '9.00'."""
+    if not v:
+        return ""
+    return f"{(v >> 24) & 0xFF:x}.{(v >> 16) & 0xFF:02x}"
+
+
+def fw_tuple(s):
+    m = re.match(r"^\s*(\d+)\.(\d+)", str(s or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+# =============================================================================
+# activity log
+# =============================================================================
+_log_lock = threading.Lock()
+LOG_MAX = 500
+
+
+def _log_path():
+    return DATA / "activity.json"
+
+
+def read_log():
+    try:
+        return json.loads(_log_path().read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def log_event(kind, text, ok=True, **extra):
+    """Record something the dashboard did to the console."""
+    if DATA is None:
+        return
+    with _log_lock:
+        items = read_log()
+        items.append({"t": datetime.now().isoformat(timespec="seconds"), "kind": kind,
+                      "text": str(text), "ok": bool(ok), **extra})
+        _log_path().write_text(json.dumps(items[-LOG_MAX:], indent=1), encoding="utf-8")
+
+
+@bp.get("/api/activity")
+def api_activity():
+    kind = request.args.get("kind")
+    items = [i for i in read_log() if not kind or i["kind"] == kind]
+    return jsonify({"ok": True, "items": items[::-1]})
+
+
+@bp.post("/api/activity/clear")
+def api_activity_clear():
+    with _log_lock:
+        _log_path().write_text("[]", encoding="utf-8")
+    return jsonify({"ok": True})
+
+
+# =============================================================================
+# FTP helpers
+# =============================================================================
+def ftp_ls(ftp, path):
+    lines = []
+    ftp.cwd(path)
+    ftp.retrlines("LIST", lines.append)
+    out = []
+    for ln in lines:
+        e = C.parse_ls_line(ln)
+        if e and e["name"] not in (".", ".."):
+            out.append(e)
+    return out
+
+
+def ftp_ls_safe(ftp, path):
+    try:
+        return ftp_ls(ftp, path)
+    except ftplib.all_errors:
+        return None
+
+
+def ftp_read_range(ftp, path, offset, length):
+    """Read `length` bytes at `offset` of a remote file (REST + aborted RETR)."""
+    ftp.voidcmd("TYPE I")
+    conn = ftp.transfercmd(f"RETR {path}", rest=offset or None)
+    buf = bytearray()
+    try:
+        while len(buf) < length:
+            chunk = conn.recv(min(65536, length - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+    finally:
+        conn.close()
+        try:
+            ftp.voidresp()          # 426 "transfer aborted" is expected here
+        except ftplib.all_errors:
+            pass
+    return bytes(buf)
+
+
+def ftp_read_all(ftp, path):
+    chunks = []
+    ftp.retrbinary(f"RETR {path}", chunks.append)
+    return b"".join(chunks)
+
+
+def ftp_quit(ftp):
+    try:
+        ftp.quit()
+    except Exception:
+        try:
+            ftp.close()
+        except Exception:
+            pass
+
+
+def open_ftp(target="ps4"):
+    c = C.tgt_cfg(target)
+    try:
+        return c, C.ftp_connect(c)
+    except Exception as e:
+        raise RuntimeError(f"FTP connect failed: {str(e) or type(e).__name__} "
+                           f"(trying {c['ip']}:{c['ftp_port']})")
+
+
+def ftp_walk_size(ftp, path, deadline, max_dirs=4000):
+    """Total bytes and file count under path (stops at deadline)."""
+    total = files = dirs = 0
+    queue = [path]
+    complete = True
+    while queue:
+        if time.time() > deadline or dirs >= max_dirs:
+            complete = False
+            break
+        d = queue.pop()
+        ents = ftp_ls_safe(ftp, d)
+        dirs += 1
+        if ents is None:
+            continue
+        for e in ents:
+            if e["type"] == "dir":
+                queue.append(d.rstrip("/") + "/" + e["name"])
+            elif e["type"] == "file":
+                total += e["size"]
+                files += 1
+    return {"bytes": total, "files": files, "complete": complete}
+
+
+# =============================================================================
+# PKG / param.sfo parsing
+# =============================================================================
+PKG_MAGIC = b"\x7fCNT"
+
+
+def parse_sfo(d):
+    if d[:4] != b"\x00PSF":
+        raise ValueError("not a param.sfo")
+    _, _, kt, dt, n = struct.unpack("<4sIIII", d[:20])
+    out = {}
+    for i in range(n):
+        ko, fmt, ln, _mx, do = struct.unpack("<HHIII", d[20 + i * 16:36 + i * 16])
+        k = d[kt + ko:d.index(b"\0", kt + ko)].decode("ascii", "replace")
+        raw = d[dt + do:dt + do + ln]
+        if fmt == 0x0404:
+            out[k] = struct.unpack("<I", raw[:4])[0]
+        else:
+            out[k] = raw.rstrip(b"\0").decode("utf-8", "replace")
+    return out
+
+
+CATEGORY = {"gd": "game", "gde": "app", "gp": "update", "gpe": "update", "gpc": "update",
+            "gpd": "update", "ac": "DLC", "gdc": "app",
+            "gdd": "app", "gdi": "system tile", "gdk": "app", "gdl": "app", "gdo": "app"}
+
+
+def parse_pkg(read):
+    """read(offset, length) -> bytes. Returns header + param.sfo info."""
+    h = read(0, 0x100)
+    if h[:4] != PKG_MAGIC:
+        raise ValueError("not a PS4 package (bad magic)")
+    count = struct.unpack(">I", h[0x10:0x14])[0]
+    table = struct.unpack(">I", h[0x18:0x1C])[0]
+    content_id = h[0x40:0x64].rstrip(b"\0").decode("ascii", "replace")
+    info = {"content_id": content_id, "title_id": content_id[7:16] if len(content_id) >= 16 else "",
+            "title": "", "category": "", "kind": "", "version": "", "app_ver": "", "fw": ""}
+    if not 0 < count < 10000:
+        return info
+    tbl = read(table, count * 32)
+    entries = {}
+    for i in range(count):
+        eid, _fn, f1, _f2, off, size = struct.unpack(">IIIIII", tbl[i * 32:i * 32 + 24])
+        entries[eid] = (off, size, f1)
+    if 0x1000 in entries:
+        off, size, f1 = entries[0x1000]
+        if not f1 & 0x80000000 and 0 < size < 0x10000:
+            try:
+                s = parse_sfo(read(off, size))
+                info.update(title=s.get("TITLE", ""), category=s.get("CATEGORY", ""),
+                            version=s.get("VERSION", ""), app_ver=s.get("APP_VER", ""),
+                            fw=fmt_fw(s.get("SYSTEM_VER", 0)))
+                info["kind"] = CATEGORY.get(info["category"], info["category"])
+                if s.get("TITLE_ID"):
+                    info["title_id"] = s["TITLE_ID"]
+            except Exception:
+                pass
+    return info
+
+
+def parse_local_pkg(path):
+    with open(path, "rb") as f:
+        def read(off, n):
+            f.seek(off)
+            return f.read(n)
+        return parse_pkg(read)
+
+
+def fw_check(pkg_fw):
+    """Compare a package's required firmware with the console firmware in Settings."""
+    console = C.tgt_cfg("ps4").get("firmware", "")
+    need, have = fw_tuple(pkg_fw), fw_tuple(console)
+    if not need or need == (0, 0):
+        return {"status": "unknown", "text": "package does not state a firmware"}
+    if not have:
+        return {"status": "unknown", "text": f"needs {pkg_fw}; set your firmware in Settings to check"}
+    if need > have:
+        return {"status": "bad", "text": f"needs firmware {pkg_fw}, console is {console} (needs a backport)"}
+    return {"status": "ok", "text": f"needs {pkg_fw}, console is {console}"}
+
+
+# =============================================================================
+# installed games
+# =============================================================================
+_games_cache_lock = threading.Lock()
+
+
+def _games_cache():
+    try:
+        return json.loads((DATA / "cache" / "games.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_games_cache(cache):
+    (DATA / "cache" / "games.json").write_text(json.dumps(cache, indent=1), encoding="utf-8")
+
+
+def pkg_info_remote(ftp, path):
+    return parse_pkg(lambda off, n: ftp_read_range(ftp, path, off, n))
+
+
+@bp.get("/api/games")
+def api_games():
+    target = request.args.get("target", "ps4")
+    try:
+        _c, ftp = open_ftp(target)
+    except Exception as e:
+        return err(e, 502)
+    try:
+        apps = ftp_ls_safe(ftp, "/user/app")
+        if apps is None:
+            return err("could not list /user/app", 502)
+        patches = {e["name"] for e in (ftp_ls_safe(ftp, "/user/patch") or []) if e["type"] == "dir"}
+        homes = [e["name"] for e in (ftp_ls_safe(ftp, "/user/home") or []) if e["type"] == "dir"]
+        saves = {}
+        for h in homes:
+            for e in ftp_ls_safe(ftp, f"/user/home/{h}/savedata") or []:
+                saves.setdefault(e["name"], []).append(h)
+        with _games_cache_lock:
+            cache = _games_cache()
+            games = []
+            for a in sorted(e["name"] for e in apps if e["type"] == "dir"):
+                files = {e["name"]: e for e in ftp_ls_safe(ftp, f"/user/app/{a}") or []}
+                pkg = files.get("app.pkg")
+                g = {"id": a, "size": pkg["size"] if pkg else 0, "patch_size": 0,
+                     "title": "", "version": "", "kind": "", "fw": "", "patch_version": "",
+                     "saves": saves.get(a, []), "content_id": ""}
+                if pkg:
+                    key = f"{a}:{pkg['size']}"
+                    info = cache.get(key)
+                    if not info:
+                        try:
+                            info = pkg_info_remote(ftp, f"/user/app/{a}/app.pkg")
+                            cache[key] = info
+                        except Exception as e:
+                            info = {"title": "", "error": str(e)}
+                    g.update(title=info.get("title", ""), version=info.get("app_ver") or info.get("version", ""),
+                             kind=info.get("kind", ""), fw=info.get("fw", ""), content_id=info.get("content_id", ""))
+                if a in patches:
+                    pf = {e["name"]: e for e in ftp_ls_safe(ftp, f"/user/patch/{a}") or []}
+                    pp = pf.get("patch.pkg")
+                    if pp:
+                        g["patch_size"] = pp["size"]
+                        key = f"patch:{a}:{pp['size']}"
+                        info = cache.get(key)
+                        if not info:
+                            try:
+                                info = pkg_info_remote(ftp, f"/user/patch/{a}/patch.pkg")
+                                cache[key] = info
+                            except Exception:
+                                info = {}
+                        g["patch_version"] = info.get("app_ver") or info.get("version", "")
+                        if info.get("title"):
+                            g["title"] = info["title"]
+                games.append(g)
+            _save_games_cache(cache)
+        games.sort(key=lambda g: (g["title"] or g["id"]).lower())
+        return jsonify({"ok": True, "games": games,
+                        "total": sum(g["size"] + g["patch_size"] for g in games)})
+    except ftplib.all_errors as e:
+        return err(f"FTP error: {e}", 502)
+    finally:
+        ftp_quit(ftp)
+
+
+@bp.get("/api/games/icon")
+def api_game_icon():
+    gid = request.args.get("id", "")
+    if not re.fullmatch(r"[A-Z0-9]{9}", gid):
+        return err("bad id")
+    p = DATA / "cache" / "icons" / f"{gid}.png"
+    if not p.exists() or request.args.get("refresh"):
+        try:
+            _c, ftp = open_ftp(request.args.get("target", "ps4"))
+        except Exception as e:
+            return err(e, 502)
+        try:
+            p.write_bytes(ftp_read_all(ftp, f"/user/appmeta/{gid}/icon0.png"))
+        except ftplib.all_errors:
+            return err("no icon", 404)
+        finally:
+            ftp_quit(ftp)
+    return send_file(p, mimetype="image/png", max_age=86400)
+
+
+# =============================================================================
+# package upload
+# =============================================================================
+_pkg_cache = {}
+
+
+@bp.get("/api/pkg/local")
+def api_pkg_local():
+    """List .pkg files in the folders configured in Settings."""
+    cfg = C.tgt_cfg("ps4")
+    dirs = [d for d in cfg.get("pkg_dirs", []) if d]
+    installed = request.args.get("installed", "")
+    inst = {}
+    for part in installed.split(","):
+        if ":" in part:
+            gid, ver = part.split(":", 1)
+            inst[gid] = ver
+    out = []
+    for d in dirs:
+        root = Path(d)
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            if len(Path(dirpath).relative_to(root).parts) >= 5:
+                dirnames[:] = []
+            for fn in filenames:
+                if not fn.lower().endswith(".pkg"):
+                    continue
+                full = os.path.join(dirpath, fn)
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                key = (full, st.st_size, int(st.st_mtime))
+                info = _pkg_cache.get(key)
+                if info is None:
+                    try:
+                        info = parse_local_pkg(full)
+                    except Exception as e:
+                        info = {"error": str(e)}
+                    _pkg_cache[key] = info
+                item = {"path": full, "name": fn, "size": st.st_size, **info}
+                if info.get("fw"):
+                    item["fw_check"] = fw_check(info["fw"])
+                tid = info.get("title_id", "")
+                if tid in inst:
+                    item["installed_version"] = inst[tid]
+                out.append(item)
+    out.sort(key=lambda x: x["name"].lower())
+    return jsonify({"ok": True, "dirs": dirs, "packages": out,
+                    "firmware": cfg.get("firmware", "")})
+
+
+@bp.post("/api/pkg/inspect")
+def api_pkg_inspect():
+    data = request.get_json(force=True, silent=True) or {}
+    path = str(data.get("path", "")).strip().strip('"')
+    if not path or not os.path.isfile(path):
+        return err("file not found on this PC")
+    try:
+        info = parse_local_pkg(path)
+    except Exception as e:
+        return err(f"can't read package: {e}")
+    info.update(path=path, name=os.path.basename(path), size=os.path.getsize(path))
+    if info.get("fw"):
+        info["fw_check"] = fw_check(info["fw"])
+    return jsonify({"ok": True, "package": info})
+
+
+@bp.post("/api/pkg/upload")
+def api_pkg_upload():
+    """Stream a local .pkg to the console over FTP, reporting progress as NDJSON."""
+    data = request.get_json(force=True, silent=True) or {}
+    path = str(data.get("path", "")).strip().strip('"')
+    dest_dir = str(data.get("dest", "/data/pkg")).rstrip("/") or "/data/pkg"
+    force = bool(data.get("force"))
+    target = data.get("target", "ps4")
+    if not path or not os.path.isfile(path):
+        return err("file not found on this PC")
+    name = os.path.basename(path)
+    total = os.path.getsize(path)
+    try:
+        _c, ftp = open_ftp(target)
+    except Exception as e:
+        return err(e, 502)
+    dest = f"{dest_dir}/{name}"
+    try:
+        try:
+            ftp.mkd(dest_dir)
+        except ftplib.all_errors:
+            pass
+        existing = next((e for e in ftp_ls_safe(ftp, dest_dir) or [] if e["name"] == name), None)
+    except ftplib.all_errors as e:
+        ftp_quit(ftp)
+        return err(f"FTP error: {e}", 502)
+    if existing and existing["size"] == total and not force:
+        ftp_quit(ftp)
+        return jsonify({"ok": True, "skipped": True, "dest": dest,
+                        "message": "already on the console (same size)"})
+
+    def gen():
+        sent = 0
+        t0 = last = time.time()
+        try:
+            ftp.voidcmd("TYPE I")
+            conn = ftp.transfercmd(f"STOR {dest}")
+            with open(path, "rb") as f:
+                try:
+                    while True:
+                        block = f.read(1 << 20)
+                        if not block:
+                            break
+                        conn.sendall(block)
+                        sent += len(block)
+                        now = time.time()
+                        if now - last >= 0.5:
+                            last = now
+                            yield jl({"progress": {"sent": sent, "total": total,
+                                                   "speed": sent / max(now - t0, 0.001)}})
+                finally:
+                    conn.close()
+            ftp.voidresp()
+            remote = ftp.size(dest)
+            done_ok = remote == total
+            secs = round(time.time() - t0, 1)
+            log_event("package", f"uploaded {name} to {dest}" + ("" if done_ok else " (size mismatch)"),
+                      ok=done_ok)
+            yield jl({"done": {"ok": done_ok, "dest": dest, "sent": sent, "remote_size": remote,
+                               "total": total, "secs": secs}})
+        except GeneratorExit:
+            # client pressed Cancel: remove the partial file
+            try:
+                ftp.delete(dest)
+            except Exception:
+                pass
+            log_event("package", f"upload of {name} cancelled", ok=False)
+            raise
+        except Exception as e:
+            log_event("package", f"upload of {name} failed: {e}", ok=False)
+            yield jl({"done": {"ok": False, "error": str(e), "sent": sent, "total": total}})
+        finally:
+            ftp_quit(ftp)
+
+    return ndjson(gen())
+
+
+@bp.get("/api/pkg/remote")
+def api_pkg_remote():
+    """Packages already sitting in /data/pkg on the console."""
+    try:
+        _c, ftp = open_ftp(request.args.get("target", "ps4"))
+    except Exception as e:
+        return err(e, 502)
+    try:
+        ents = ftp_ls_safe(ftp, "/data/pkg") or []
+        return jsonify({"ok": True, "files": [e for e in ents if e["type"] == "file"]})
+    finally:
+        ftp_quit(ftp)
+
+
+# =============================================================================
+# save backup / restore
+# =============================================================================
+SAFE_ID = re.compile(r"^[A-Za-z0-9_]{4,16}$")
+SAFE_UID = re.compile(r"^[0-9a-f]{8}$")
+
+
+def _usernames(ftp):
+    names = {}
+    for e in ftp_ls_safe(ftp, "/user/home") or []:
+        if e["type"] != "dir" or not SAFE_UID.match(e["name"]):
+            continue
+        try:
+            raw = ftp_read_range(ftp, f"/user/home/{e['name']}/username.dat", 0, 64)
+            names[e["name"]] = raw.split(b"\0", 1)[0].decode("utf-8", "replace") or e["name"]
+        except ftplib.all_errors:
+            names[e["name"]] = e["name"]
+    return names
+
+
+def _ftp_tree(ftp, root):
+    """[(relpath, size)] for every file under root."""
+    out = []
+    stack = [""]
+    while stack:
+        rel = stack.pop()
+        ents = ftp_ls_safe(ftp, root + ("/" + rel if rel else ""))
+        for e in ents or []:
+            r = f"{rel}/{e['name']}" if rel else e["name"]
+            if e["type"] == "dir":
+                stack.append(r)
+            elif e["type"] == "file":
+                out.append((r, e["size"]))
+    return out
+
+
+def _backup_dir(gid, uid):
+    d = DATA / "backups" / gid / uid
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _list_backups(gid=None):
+    out = []
+    root = DATA / "backups"
+    for z in root.glob("*/*/*.zip"):
+        g, u = z.parent.parent.name, z.parent.name
+        if gid and g != gid:
+            continue
+        meta = {}
+        try:
+            with zipfile.ZipFile(z) as zf:
+                if "backup.json" in zf.namelist():
+                    meta = json.loads(zf.read("backup.json"))
+        except Exception:
+            meta = {"broken": True}
+        out.append({"file": f"{g}/{u}/{z.name}", "id": g, "uid": u, "size": z.stat().st_size,
+                    "created": meta.get("created") or datetime.fromtimestamp(z.stat().st_mtime).isoformat(timespec="seconds"),
+                    "user": meta.get("user", u), "title": meta.get("title", ""),
+                    "files": len(meta.get("files", [])), "note": meta.get("note", ""),
+                    "auto": meta.get("auto", False)})
+    out.sort(key=lambda b: b["created"], reverse=True)
+    return out
+
+
+def _resolve_backup(rel):
+    p = (DATA / "backups" / rel).resolve()
+    root = (DATA / "backups").resolve()
+    if root not in p.parents or p.suffix != ".zip" or not p.is_file():
+        raise ValueError("backup not found")
+    return p
+
+
+def do_backup(ftp, gid, uid, user="", title="", note="", auto=False):
+    base = f"/user/home/{uid}"
+    files = [("savedata/" + r, s) for r, s in _ftp_tree(ftp, f"{base}/savedata/{gid}")]
+    files += [("savedata_meta/" + r, s) for r, s in _ftp_tree(ftp, f"{base}/savedata_meta/user/{gid}")]
+    if not files:
+        raise ValueError(f"no save files for {gid} under user {user or uid}")
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    path = _backup_dir(gid, uid) / f"{gid}_{ts}{'_auto' if auto else ''}.zip"
+    remote = {"savedata": f"{base}/savedata/{gid}", "savedata_meta": f"{base}/savedata_meta/user/{gid}"}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel, _size in files:
+            top, sub = rel.split("/", 1)
+            zf.writestr(rel, ftp_read_all(ftp, f"{remote[top]}/{sub}"))
+        zf.writestr("backup.json", json.dumps({
+            "id": gid, "uid": uid, "user": user, "title": title, "note": note, "auto": auto,
+            "created": datetime.now().isoformat(timespec="seconds"),
+            "files": [{"path": r, "size": s} for r, s in files]}, indent=1))
+    return path, files
+
+
+@bp.get("/api/saves")
+def api_saves():
+    gid = request.args.get("id", "")
+    if not SAFE_ID.match(gid):
+        return err("bad title id")
+    try:
+        _c, ftp = open_ftp(request.args.get("target", "ps4"))
+    except Exception as e:
+        return err(e, 502)
+    try:
+        users = []
+        for uid, name in _usernames(ftp).items():
+            ents = ftp_ls_safe(ftp, f"/user/home/{uid}/savedata/{gid}")
+            if ents is None:
+                continue
+            files = [e for e in ents if e["type"] == "file"]
+            saves = sorted({e["name"][6:] for e in files if e["name"].startswith("sdimg_")})
+            users.append({"uid": uid, "user": name, "saves": saves,
+                          "files": len(files), "size": sum(e["size"] for e in files)})
+        return jsonify({"ok": True, "id": gid, "users": users, "backups": _list_backups(gid)})
+    except ftplib.all_errors as e:
+        return err(f"FTP error: {e}", 502)
+    finally:
+        ftp_quit(ftp)
+
+
+@bp.get("/api/saves/backups")
+def api_saves_backups():
+    return jsonify({"ok": True, "backups": _list_backups(request.args.get("id") or None)})
+
+
+@bp.post("/api/saves/backup")
+def api_saves_backup():
+    data = request.get_json(force=True, silent=True) or {}
+    gid, uid = str(data.get("id", "")), str(data.get("uid", ""))
+    if not SAFE_ID.match(gid) or not SAFE_UID.match(uid):
+        return err("bad title id or user")
+    try:
+        _c, ftp = open_ftp(data.get("target", "ps4"))
+    except Exception as e:
+        return err(e, 502)
+    try:
+        user = _usernames(ftp).get(uid, uid)
+        path, files = do_backup(ftp, gid, uid, user=user, title=str(data.get("title", "")),
+                                note=str(data.get("note", ""))[:200])
+        log_event("save", f"backed up {gid} saves for {user} ({len(files)} files)")
+        return jsonify({"ok": True, "file": str(path.relative_to(DATA / "backups")).replace("\\", "/"),
+                        "files": len(files), "size": path.stat().st_size})
+    except ValueError as e:
+        return err(e, 404)
+    except ftplib.all_errors as e:
+        log_event("save", f"backup of {gid} failed: {e}", ok=False)
+        return err(f"FTP error: {e}", 502)
+    finally:
+        ftp_quit(ftp)
+
+
+@bp.get("/api/saves/download")
+def api_saves_download():
+    try:
+        p = _resolve_backup(request.args.get("file", ""))
+    except ValueError as e:
+        return err(e, 404)
+    return send_file(p, as_attachment=True, download_name=p.name)
+
+
+@bp.post("/api/saves/delete")
+def api_saves_delete():
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        p = _resolve_backup(str(data.get("file", "")))
+    except ValueError as e:
+        return err(e, 404)
+    p.unlink()
+    return jsonify({"ok": True})
+
+
+@bp.post("/api/saves/restore")
+def api_saves_restore():
+    """Put a backup back on the console. Backs up the current saves first."""
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        p = _resolve_backup(str(data.get("file", "")))
+    except ValueError as e:
+        return err(e, 404)
+    gid, uid = p.parent.parent.name, p.parent.name
+    if not SAFE_ID.match(gid) or not SAFE_UID.match(uid):
+        return err("bad backup location")
+    try:
+        _c, ftp = open_ftp(data.get("target", "ps4"))
+    except Exception as e:
+        return err(e, 502)
+    base = f"/user/home/{uid}"
+    remote = {"savedata": f"{base}/savedata/{gid}", "savedata_meta": f"{base}/savedata_meta/user/{gid}"}
+    safety = None
+    try:
+        user = _usernames(ftp).get(uid, uid)
+        try:
+            safety, _ = do_backup(ftp, gid, uid, user=user, note="automatic, before restore", auto=True)
+        except ValueError:
+            safety = None            # nothing on the console yet
+        written = 0
+        with zipfile.ZipFile(p) as zf:
+            for name in zf.namelist():
+                if name == "backup.json" or name.endswith("/"):
+                    continue
+                top, _, sub = name.partition("/")
+                if top not in remote or not sub or ".." in sub.split("/"):
+                    continue
+                dest = f"{remote[top]}/{sub}"
+                parent = dest.rsplit("/", 1)[0]
+                # create missing folders
+                acc = ""
+                for part in parent.strip("/").split("/"):
+                    acc += "/" + part
+                    try:
+                        ftp.mkd(acc)
+                    except ftplib.all_errors:
+                        pass
+                with zf.open(name) as src:
+                    ftp.storbinary(f"STOR {dest}", src)
+                written += 1
+        log_event("save", f"restored {gid} saves for {user} from {p.name} ({written} files)")
+        return jsonify({"ok": True, "written": written,
+                        "safety_backup": str(safety.relative_to(DATA / "backups")).replace("\\", "/") if safety else None})
+    except ftplib.all_errors as e:
+        log_event("save", f"restore of {gid} failed: {e}", ok=False)
+        return err(f"FTP error during restore: {e}", 502)
+    finally:
+        ftp_quit(ftp)
+
+
+# =============================================================================
+# payload favourites + auto-send watcher
+# =============================================================================
+_fav_lock = threading.Lock()
+
+
+def _favs_path():
+    return DATA / "payloads.json"
+
+
+def read_favs():
+    try:
+        return json.loads(_favs_path().read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def write_favs(items):
+    _favs_path().write_text(json.dumps(items, indent=1), encoding="utf-8")
+
+
+def _store_payload(name, blob):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:80] or "payload.bin"
+    fid = uuid.uuid4().hex[:10]
+    (DATA / "payloads" / f"{fid}_{safe}").write_bytes(blob)
+    return {"id": fid, "name": name, "file": f"{fid}_{safe}", "size": len(blob),
+            "added": datetime.now().isoformat(timespec="seconds"), "auto": False,
+            "skip_port": 744 if "ps4debug" in name.lower() else 0}
+
+
+@bp.get("/api/payloads")
+def api_payloads():
+    return jsonify({"ok": True, "items": read_favs(), "watch": WATCH.state()})
+
+
+@bp.post("/api/payloads/add")
+def api_payloads_add():
+    f = request.files.get("file")
+    if f:
+        name, blob = f.filename, f.read()
+    else:
+        data = request.get_json(force=True, silent=True) or {}
+        path = str(data.get("path", "")).strip().strip('"')
+        if not path or not os.path.isfile(path):
+            return err("file not found on this PC")
+        name, blob = os.path.basename(path), Path(path).read_bytes()
+    if not blob:
+        return err("empty file")
+    if len(blob) > 64 * 1024 * 1024:
+        return err("payloads over 64 MB are not supported")
+    with _fav_lock:
+        items = read_favs()
+        item = _store_payload(name, blob)
+        items.append(item)
+        write_favs(items)
+    return jsonify({"ok": True, "item": item})
+
+
+@bp.post("/api/payloads/update")
+def api_payloads_update():
+    data = request.get_json(force=True, silent=True) or {}
+    with _fav_lock:
+        items = read_favs()
+        for it in items:
+            if it["id"] == data.get("id"):
+                if "auto" in data:
+                    it["auto"] = bool(data["auto"])
+                if "skip_port" in data:
+                    try:
+                        it["skip_port"] = max(0, min(65535, int(data["skip_port"] or 0)))
+                    except ValueError:
+                        return err("skip port must be a number")
+                if "name" in data and str(data["name"]).strip():
+                    it["name"] = str(data["name"]).strip()[:80]
+                write_favs(items)
+                return jsonify({"ok": True, "item": it})
+    return err("not found", 404)
+
+
+@bp.post("/api/payloads/delete")
+def api_payloads_delete():
+    data = request.get_json(force=True, silent=True) or {}
+    with _fav_lock:
+        items = read_favs()
+        keep = [i for i in items if i["id"] != data.get("id")]
+        for i in items:
+            if i["id"] == data.get("id"):
+                try:
+                    (DATA / "payloads" / i["file"]).unlink()
+                except OSError:
+                    pass
+        write_favs(keep)
+    return jsonify({"ok": True})
+
+
+def send_favourite(item, wait=True, wait_timeout=60, reason="manual"):
+    c = C.tgt_cfg("ps4")
+    blob = (DATA / "payloads" / item["file"]).read_bytes()
+    res = C.send_payload_blob(c["ip"], int(c["payload_port"]), blob, wait, wait_timeout)
+    log_event("payload", f"sent {item['name']} ({len(blob)} bytes){' automatically' if reason == 'auto' else ''}"
+              if res["ok"] else f"sending {item['name']} failed: {res['error']}", ok=res["ok"])
+    return res
+
+
+@bp.post("/api/payloads/send")
+def api_payloads_send():
+    data = request.get_json(force=True, silent=True) or {}
+    item = next((i for i in read_favs() if i["id"] == data.get("id")), None)
+    if not item:
+        return err("not found", 404)
+    res = send_favourite(item, wait=bool(data.get("wait", True)),
+                         wait_timeout=min(int(data.get("wait_timeout") or 60), 300))
+    if not res["ok"]:
+        return err(res["error"], 502)
+    return jsonify({"ok": True, **res, "name": item["name"]})
+
+
+def ping(ip, timeout_ms=800):
+    try:
+        out = subprocess.run(["ping", "-n", "1", "-w", str(timeout_ms), ip], capture_output=True,
+                             text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return "TTL=" in out.stdout.upper()
+    except Exception:
+        return False
+
+
+class Watcher:
+    """Pings the PS4; when it comes online, sends the payloads marked auto-send.
+
+    The GoldHEN loader port is never probed (any connection to it is treated as a
+    payload), so we only ping, then use the normal wait-and-send.
+    """
+    BOOT_DELAY = 20        # seconds after the console answers ping before sending
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.up = None
+        self.since = None
+        self.last = ""
+        self.busy = False
+        self._fire_lock = threading.Lock()
+        self._thread = None
+
+    def enabled(self):
+        try:
+            return bool(C.tgt_cfg("ps4").get("auto_send", False))
+        except Exception:
+            return False
+
+    def state(self):
+        return {"enabled": self.enabled(), "console_up": self.up, "since": self.since,
+                "last": self.last, "busy": self.busy}
+
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self.run, name="payload-watcher", daemon=True)
+            self._thread.start()
+
+    def run(self):
+        while True:
+            try:
+                if self.enabled():
+                    self.tick()
+                else:
+                    self.up = None
+            except Exception as e:  # never let the watcher die
+                self.last = f"watcher error: {e}"
+            time.sleep(5)
+
+    def tick(self):
+        ip = C.tgt_cfg("ps4")["ip"]
+        now_up = ping(ip)
+        was_up = self.up
+        if now_up != was_up:
+            self.up = now_up
+            self.since = datetime.now().isoformat(timespec="seconds")
+            if now_up:
+                self.last = "console came online"
+                threading.Thread(target=self.fire, daemon=True).start()
+            elif was_up is not None:
+                self.last = "console went offline"
+
+    def fire(self):
+        if not self._fire_lock.acquire(blocking=False):
+            return                      # a send run is already in progress
+        self.busy = True
+        try:
+            time.sleep(self.BOOT_DELAY)
+            c = C.tgt_cfg("ps4")
+            for item in [i for i in read_favs() if i.get("auto")]:
+                port = int(item.get("skip_port") or 0)
+                if port and C.probe_port(c["ip"], port):
+                    self.last = f"{item['name']}: already running (port {port} open), skipped"
+                    continue
+                res = send_favourite(item, wait=True, wait_timeout=120, reason="auto")
+                self.last = (f"auto-sent {item['name']}" if res["ok"]
+                             else f"auto-send of {item['name']} failed: {res['error']}")
+                time.sleep(3)
+        finally:
+            self.busy = False
+            self._fire_lock.release()
+
+
+WATCH = Watcher()
+
+
+@bp.post("/api/payloads/watch")
+def api_payloads_watch():
+    data = request.get_json(force=True, silent=True) or {}
+    cfg = C.load_config()
+    cfg["ps4"]["auto_send"] = bool(data.get("enabled"))
+    C.save_config(cfg)
+    if not cfg["ps4"]["auto_send"]:
+        WATCH.up = None
+        WATCH.last = ""
+    return jsonify({"ok": True, "watch": WATCH.state()})
+
+
+# =============================================================================
+# storage overview
+# =============================================================================
+@bp.get("/api/storage")
+def api_storage():
+    target = request.args.get("target", "ps4")
+    try:
+        _c, ftp = open_ftp(target)
+    except Exception as e:
+        return err(e, 502)
+
+    def gen():
+        deadline = time.time() + 150
+        try:
+            # 1) installed apps: sizes straight from LIST, fast
+            yield jl({"step": "installed apps"})
+            apps = []
+            for e in ftp_ls_safe(ftp, "/user/app") or []:
+                if e["type"] != "dir":
+                    continue
+                files = {x["name"]: x for x in ftp_ls_safe(ftp, f"/user/app/{e['name']}") or []}
+                size = sum(x["size"] for x in files.values() if x["type"] == "file")
+                patch = sum(x["size"] for x in ftp_ls_safe(ftp, f"/user/patch/{e['name']}") or []
+                            if x["type"] == "file")
+                apps.append({"id": e["name"], "app": size, "patch": patch})
+            yield jl({"section": {"key": "apps", "label": "Installed apps & updates",
+                                  "bytes": sum(a["app"] + a["patch"] for a in apps),
+                                  "items": sorted(({"name": a["id"], "bytes": a["app"] + a["patch"],
+                                                    "detail": {"app": a["app"], "patch": a["patch"]}}
+                                                   for a in apps), key=lambda x: -x["bytes"])}})
+            # 2) saves per user
+            yield jl({"step": "saves"})
+            saves = []
+            for uid, name in _usernames(ftp).items():
+                w = ftp_walk_size(ftp, f"/user/home/{uid}/savedata", deadline)
+                saves.append({"name": name, "bytes": w["bytes"], "files": w["files"]})
+            yield jl({"section": {"key": "saves", "label": "Game saves",
+                                  "bytes": sum(s["bytes"] for s in saves), "items": saves}})
+            # 3) /data folders (homebrew data, pkg drop folder, plugins, ...)
+            yield jl({"step": "/data"})
+            items = []
+            for e in ftp_ls_safe(ftp, "/data") or []:
+                if time.time() > deadline:
+                    break
+                if e["type"] == "dir":
+                    yield jl({"step": f"/data/{e['name']}"})
+                    w = ftp_walk_size(ftp, f"/data/{e['name']}", min(deadline, time.time() + 30))
+                    items.append({"name": f"/data/{e['name']}", "bytes": w["bytes"], "files": w["files"],
+                                  "partial": not w["complete"]})
+                elif e["type"] == "file":
+                    items.append({"name": f"/data/{e['name']}", "bytes": e["size"], "files": 1})
+            items.sort(key=lambda x: -x["bytes"])
+            yield jl({"section": {"key": "data", "label": "/data (homebrew data, pkg drop folder)",
+                                  "bytes": sum(i["bytes"] for i in items), "items": items}})
+            # 4) USB drives
+            yield jl({"step": "USB drives"})
+            usb = []
+            for e in ftp_ls_safe(ftp, "/mnt") or []:
+                if not e["name"].startswith("usb"):
+                    continue
+                ents = ftp_ls_safe(ftp, f"/mnt/{e['name']}")
+                if not ents:
+                    continue
+                w = ftp_walk_size(ftp, f"/mnt/{e['name']}", min(deadline, time.time() + 40))
+                usb.append({"name": f"/mnt/{e['name']}", "bytes": w["bytes"], "files": w["files"],
+                            "partial": not w["complete"]})
+            yield jl({"section": {"key": "usb", "label": "USB drives (used space)",
+                                  "bytes": sum(u["bytes"] for u in usb), "items": usb}})
+            yield jl({"done": {"ok": True}})
+        except GeneratorExit:
+            raise
+        except Exception as e:
+            yield jl({"done": {"ok": False, "error": str(e)}})
+        finally:
+            ftp_quit(ftp)
+
+    return ndjson(gen())
+
+
+# =============================================================================
+# memory search (read-only)
+# =============================================================================
+TYPES = {
+    "u8": ("<u1", 1), "u16": ("<u2", 2), "u32": ("<u4", 4), "u64": ("<u8", 8),
+    "i8": ("<i1", 1), "i16": ("<i2", 2), "i32": ("<i4", 4), "i64": ("<i8", 8),
+    "f32": ("<f4", 4), "f64": ("<f8", 8),
+}
+SCAN_CHUNK = 1 << 20           # 1 MB reads are fastest over PS4Debug (~7 MB/s)
+SCAN_MAX_HITS = 2_000_000
+SCANS = {}                     # id -> session
+_scan_lock = threading.Lock()
+
+
+def parse_scan_value(vtype, raw):
+    raw = str(raw).strip()
+    if vtype == "string":
+        if not raw:
+            raise ValueError("enter some text")
+        return raw.encode("utf-8")
+    if vtype == "hex":
+        h = re.sub(r"[\s,]|0x", "", raw, flags=re.I)
+        if not h or len(h) % 2 or not re.fullmatch(r"[0-9a-fA-F]+", h):
+            raise ValueError("hex bytes like 'DE AD BE EF'")
+        return bytes.fromhex(h)
+    dt, size = TYPES[vtype]
+    if vtype.startswith("f"):
+        return float(raw)
+    v = int(raw, 0)
+    lo, hi = (0, 2 ** (8 * size) - 1) if vtype.startswith("u") else (-(2 ** (8 * size - 1)), 2 ** (8 * size - 1) - 1)
+    if not lo <= v <= hi:
+        raise ValueError(f"value out of range for {vtype} ({lo}..{hi})")
+    return v
+
+
+def float_match(arr, target):
+    tol = max(abs(target) * 1e-5, 1e-4)
+    return np.abs(arr - target) <= tol
+
+
+def scan_regions(maps, which):
+    out = []
+    for m in maps:
+        if not m.prot & 1:
+            continue
+        size = m.end - m.start
+        if size <= 0 or size > 0x40000000:      # skip the giant reserved entry
+            continue
+        if which == "rw" and not m.prot & 2:
+            continue
+        out.append(m)
+    out.sort(key=lambda m: m.start)
+    # drop regions fully covered by an earlier one
+    merged = []
+    for m in out:
+        if merged and m.start < merged[-1].end:
+            continue
+        merged.append(m)
+    return merged
+
+
+def _new_session(pid, vtype, size, addrs, vals, regions_desc):
+    sid = uuid.uuid4().hex[:8]
+    with _scan_lock:
+        SCANS[sid] = {"pid": pid, "type": vtype, "size": size, "addrs": addrs, "vals": vals,
+                      "round": 1, "created": time.time(), "regions": regions_desc}
+        for old in sorted(SCANS, key=lambda k: SCANS[k]["created"])[:-4]:
+            SCANS.pop(old, None)       # keep the last 4 sessions in memory
+    return sid
+
+
+def _values_as_text(vtype, vals, size):
+    if vtype in ("string", "hex"):
+        return [bytes(v).hex(" ").upper() if vtype == "hex" else bytes(v).decode("utf-8", "replace")
+                for v in vals]
+    if vtype.startswith("f"):
+        return [float(f"{float(v):.6g}") for v in vals]
+    return [int(v) for v in vals]
+
+
+def _results_payload(sid, offset=0, limit=200):
+    s = SCANS[sid]
+    a = s["addrs"][offset:offset + limit]
+    v = s["vals"][offset:offset + limit]
+    return {"id": sid, "pid": s["pid"], "type": s["type"], "count": int(len(s["addrs"])),
+            "round": s["round"], "offset": offset,
+            "results": [{"addr": f"0x{int(x):X}", "value": y}
+                        for x, y in zip(a, _values_as_text(s["type"], v, s["size"]))]}
+
+
+@bp.post("/api/ps4/scan/start")
+def api_scan_start():
+    """First scan: find every address in the process holding `value`. Streams progress."""
+    if np is None:
+        return err("numpy is not installed (pip install numpy)")
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        pid = int(str(data.get("pid", "")).strip())
+        vtype = str(data.get("type", "i32"))
+        if vtype not in TYPES and vtype not in ("string", "hex"):
+            return err("unknown value type")
+        value = parse_scan_value(vtype, data.get("value", ""))
+    except ValueError as e:
+        return err(str(e) if str(e) else "bad value")
+    which = "all" if data.get("regions") == "all" else "rw"
+    aligned = data.get("aligned", True) is not False
+    c = C.tgt_cfg("ps4")
+    if C.ps4debug is None:
+        return err("ps4debug library not installed")
+
+    def gen():
+        ps4 = C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744))
+        t0 = time.time()
+        hits_a, hits_v = [], []
+        nhits = 0
+        try:
+            maps = C.run_async(ps4.get_process_maps(pid), 10) or []
+            regions = scan_regions(maps, which)
+            if not regions:
+                yield jl({"done": {"ok": False, "error": "no readable memory regions for that PID"}})
+                return
+            total = sum(m.end - m.start for m in regions)
+            done_bytes = 0
+            last = 0
+            if vtype in TYPES:
+                dt, size = TYPES[vtype]
+                is_float = vtype.startswith("f")
+            else:
+                size = len(value)
+
+            # each chunk takes the shared connection briefly, so other requests
+            # (and frozen values) keep working while a long scan runs
+            if True:
+                for m in regions:
+                    a = m.start
+                    while a < m.end:
+                        n = min(SCAN_CHUNK, m.end - a)
+                        # strings/bytes can straddle chunks: overlap by size-1
+                        extra = 0 if vtype in TYPES else min(size - 1, m.end - a - n)
+                        blob = C.run_async(ps4.read_memory(pid, a, n + extra), 20)
+                        if blob is not None:
+                            b = bytes(blob)
+                            if vtype in TYPES:
+                                steps = [0] if aligned else range(size)
+                                for off in steps:
+                                    usable = (len(b) - off) // size * size
+                                    if usable <= 0:
+                                        continue
+                                    arr = np.frombuffer(b, dtype=dt, count=usable // size, offset=off)
+                                    idx = np.nonzero(float_match(arr, value) if is_float else arr == value)[0]
+                                    if len(idx):
+                                        hits_a.append(np.uint64(a + off) + idx.astype(np.uint64) * np.uint64(size))
+                                        hits_v.append(arr[idx].copy())
+                                        nhits += len(idx)
+                            else:
+                                i = b.find(value)
+                                found = []
+                                while i != -1 and i < n:
+                                    found.append(a + i)
+                                    i = b.find(value, i + 1)
+                                if found:
+                                    hits_a.append(np.array(found, dtype=np.uint64))
+                                    hits_v.extend([value] * len(found))
+                                    nhits += len(found)
+                        a += n
+                        done_bytes += n
+                        if nhits > SCAN_MAX_HITS:
+                            break
+                        now = time.time()
+                        if now - last > 0.4:
+                            last = now
+                            yield jl({"progress": {"done": done_bytes, "total": total, "hits": nhits,
+                                                   "region": C.map_name(m), "secs": round(now - t0, 1)}})
+                    if nhits > SCAN_MAX_HITS:
+                        break
+            addrs = np.concatenate(hits_a) if hits_a else np.array([], dtype=np.uint64)
+            if vtype in TYPES:
+                vals = np.concatenate(hits_v) if hits_v else np.array([], dtype=TYPES[vtype][0])
+            else:
+                vals = hits_v
+            sid = _new_session(pid, vtype, size, addrs, vals,
+                               f"{len(regions)} {'writable' if which == 'rw' else 'readable'} regions, "
+                               f"{total / 1048576:.0f} MB")
+            out = _results_payload(sid)
+            out.update(ok=True, secs=round(time.time() - t0, 1), scanned=done_bytes,
+                       truncated=nhits > SCAN_MAX_HITS)
+            yield jl({"done": out})
+        except GeneratorExit:
+            raise
+        except Exception as e:
+            yield jl({"done": {"ok": False, "error": _dbg_msg(e)}})
+
+    return ndjson(gen())
+
+
+def _dbg_msg(e):
+    resp = C.ps4dbg_err(e)
+    try:
+        return resp[0].get_json()["error"]
+    except Exception:
+        return str(e)
+
+
+@bp.post("/api/ps4/scan/next")
+def api_scan_next():
+    """Narrow down: keep only candidates whose current value matches the rule."""
+    data = request.get_json(force=True, silent=True) or {}
+    sid = data.get("id")
+    s = SCANS.get(sid)
+    if not s:
+        return err("scan expired. Start a new scan", 404)
+    mode = data.get("mode", "exact")
+    if mode not in ("exact", "changed", "unchanged", "increased", "decreased"):
+        return err("unknown compare mode")
+    vtype, size = s["type"], s["size"]
+    if vtype in ("string", "hex") and mode in ("increased", "decreased"):
+        return err("increased/decreased only work for numbers")
+    try:
+        value = parse_scan_value(vtype, data.get("value", "")) if mode == "exact" else None
+    except ValueError as e:
+        return err(str(e) or "bad value")
+    c = C.tgt_cfg("ps4")
+
+    def gen():
+        ps4 = C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744))
+        t0 = last = time.time()
+        addrs = s["addrs"]
+        old = s["vals"]
+        total = len(addrs)
+        keep_a, keep_v = [], []
+        try:
+            if True:
+                i = 0
+                while i < total:
+                    start = int(addrs[i])
+                    # every candidate that fits in one 1 MB window is read together
+                    j = int(np.searchsorted(addrs, np.uint64(start + SCAN_CHUNK - size), side="right"))
+                    j = max(j, i + 1)
+                    end = int(addrs[j - 1]) + size
+                    blob = C.run_async(ps4.read_memory(s["pid"], start, end - start), 20)
+                    if blob is not None:
+                        b = np.frombuffer(bytes(blob), dtype=np.uint8)
+                        offs = (addrs[i:j] - np.uint64(start)).astype(np.int64)
+                        gather = b[offs[:, None] + np.arange(size)]
+                        if vtype in TYPES:
+                            cur = gather.copy().view(TYPES[vtype][0]).reshape(-1)
+                            prev = old[i:j]
+                            if mode == "exact":
+                                ok = float_match(cur, value) if vtype.startswith("f") else cur == value
+                            elif mode == "changed":
+                                ok = cur != prev
+                            elif mode == "unchanged":
+                                ok = cur == prev
+                            elif mode == "increased":
+                                ok = cur > prev
+                            else:
+                                ok = cur < prev
+                            keep_a.append(addrs[i:j][ok])
+                            keep_v.append(cur[ok])
+                        else:
+                            curs = [bytes(row) for row in gather]
+                            prev = old[i:j]
+                            for k, cb in enumerate(curs):
+                                hit = (cb == value) if mode == "exact" else \
+                                      (cb != prev[k]) if mode == "changed" else (cb == prev[k])
+                                if hit:
+                                    keep_a.append(np.array([addrs[i + k]], dtype=np.uint64))
+                                    keep_v.append(cb)
+                    i = j
+                    now = time.time()
+                    if now - last > 0.4:
+                        last = now
+                        yield jl({"progress": {"done": i, "total": total, "secs": round(now - t0, 1)}})
+            new_a = np.concatenate(keep_a) if keep_a else np.array([], dtype=np.uint64)
+            if vtype in TYPES:
+                new_v = np.concatenate(keep_v) if keep_v else np.array([], dtype=TYPES[vtype][0])
+            else:
+                new_v = keep_v
+            with _scan_lock:
+                s["addrs"], s["vals"] = new_a, new_v
+                s["round"] += 1
+            out = _results_payload(sid)
+            out.update(ok=True, secs=round(time.time() - t0, 1), before=total)
+            yield jl({"done": out})
+        except GeneratorExit:
+            raise
+        except Exception as e:
+            yield jl({"done": {"ok": False, "error": _dbg_msg(e)}})
+
+    with _scan_lock:                 # one next-scan per session at a time
+        if s.get("busy"):
+            return err("this scan is already being narrowed, wait for it to finish", 409)
+        s["busy"] = True
+    resp = ndjson(gen())
+
+    def _release():
+        s["busy"] = False
+    resp.call_on_close(_release)
+    return resp
+
+
+@bp.get("/api/ps4/scan/results")
+def api_scan_results():
+    sid = request.args.get("id")
+    if sid not in SCANS:
+        return err("scan expired. Start a new scan", 404)
+    try:
+        off = max(0, int(request.args.get("offset", 0)))
+    except ValueError:
+        off = 0
+    return jsonify({"ok": True, **_results_payload(sid, off)})
+
+
+@bp.post("/api/ps4/scan/refresh")
+def api_scan_refresh():
+    """Re-read the current values of up to 200 shown results (no narrowing)."""
+    data = request.get_json(force=True, silent=True) or {}
+    s = SCANS.get(data.get("id"))
+    if not s:
+        return err("scan expired. Start a new scan", 404)
+    off = max(0, int(data.get("offset", 0) or 0))
+    addrs = [int(a) for a in s["addrs"][off:off + 200]]
+    c = C.tgt_cfg("ps4")
+    vtype, size = s["type"], s["size"]
+
+    async def go():
+        ps4 = C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744))
+        out = []
+        async with ps4.pool.get_socket() as (r, w):
+            for a in addrs:
+                b = await ps4.read_memory(s["pid"], a, size, reader=r, writer=w)
+                out.append(bytes(b) if b is not None else None)
+        return out
+
+    try:
+        raw = C.run_async(go(), 30)
+    except Exception as e:
+        return C.ps4dbg_err(e)
+    vals = []
+    for b in raw:
+        if b is None:
+            vals.append(None)
+        elif vtype in TYPES:
+            vals.append(_values_as_text(vtype, np.frombuffer(b, dtype=TYPES[vtype][0]), size)[0])
+        else:
+            vals.append(_values_as_text(vtype, [b], size)[0])
+    return jsonify({"ok": True, "values": [{"addr": f"0x{a:X}", "value": v} for a, v in zip(addrs, vals)]})
+
+
+# =============================================================================
+# memory editor: write values / bytes, undo, cheat list with freeze
+# =============================================================================
+WRITES = []                    # undo history, newest last (in memory)
+_write_lock = threading.Lock()
+_pinfo_cache = {}
+
+
+def encode_value(vtype, raw):
+    """Value text -> bytes for the given type (little-endian)."""
+    v = parse_scan_value(vtype, raw)
+    if vtype in ("string", "hex"):
+        return v
+    return np.array([v], dtype=TYPES[vtype][0]).tobytes()
+
+
+def decode_value(vtype, b):
+    if b is None:
+        return None
+    if vtype == "hex":
+        return bytes(b).hex(" ").upper()
+    if vtype == "string":
+        return bytes(b).split(b"\0", 1)[0].decode("utf-8", "replace")
+    return _values_as_text(vtype, np.frombuffer(bytes(b), dtype=TYPES[vtype][0]), 0)[0]
+
+
+async def _proc_info(ps4, pid):
+    hit = _pinfo_cache.get(pid)
+    if hit and time.time() - hit[0] < 30:
+        return hit[1]
+    try:
+        pi = await ps4.get_process_info(pid)
+        info = {"name": str(pi.name).split("\0", 1)[0], "title_id": str(pi.title_id).split("\0", 1)[0]}
+    except Exception:
+        info = {"name": "", "title_id": ""}
+    if not info["name"]:
+        # some system processes return an empty info block; use the process list
+        try:
+            for p in await ps4.get_processes():
+                if p.pid == pid:
+                    info["name"] = str(p.name).split("\0", 1)[0]
+                    break
+        except Exception:
+            pass
+    _pinfo_cache[pid] = (time.time(), info)
+    return info
+
+
+def is_game_process(info):
+    return info.get("name", "").lower() == "eboot.bin"
+
+
+async def _checked_write(ps4, pid, addr, data, allow_code=False, allow_system=False):
+    """Validate the target, write, read back. Returns a result dict."""
+    info = await _proc_info(ps4, pid)
+    if not is_game_process(info) and not allow_system:
+        return {"ok": False, "need_confirm": "system",
+                "error": f"PID {pid} is '{info.get('name') or 'unknown'}', a system process, not a game. "
+                         "Editing it can crash or freeze the console."}
+    maps = list(await ps4.get_process_maps(pid) or [])
+    region = C.find_region(maps, addr)
+    end_region = C.find_region(maps, addr + len(data) - 1)
+    if region is None or end_region is None:
+        return {"ok": False, "error": f"0x{addr:X} is not mapped in PID {pid}"}
+    for r in (region, end_region):
+        if r.prot & 4:          # executable = code, even when mapped rwx on a jailbroken console
+            if allow_code:
+                continue
+            return {"ok": False, "need_confirm": "code",
+                    "error": f"0x{addr:X} is in '{C.map_name(r)}' ({C.prot_str(r.prot)}), which is code. "
+                             "Patching code is how many cheats work, but a wrong patch crashes the game."}
+        if not r.prot & 2:
+            return {"ok": False, "error": f"0x{addr:X} is in '{C.map_name(r)}' ({C.prot_str(r.prot)}), which is read-only"}
+    old = await ps4.read_memory(pid, addr, len(data))
+    if old is None:
+        return {"ok": False, "error": f"could not read 0x{addr:X} before writing"}
+    status = await ps4.write_memory(pid, addr, bytes(data))
+    new = await ps4.read_memory(pid, addr, len(data))
+    ok = new is not None and bytes(new) == bytes(data)
+    res = {"ok": ok, "old": bytes(old), "new": bytes(new or b""), "status": str(status),
+           "process": info, "region": C.map_name(region)}
+    if not ok:
+        res["error"] = f"write did not stick (console said {status})"
+    return res
+
+
+def _run(coro, timeout=15):
+    return C.run_async(coro, timeout)
+
+
+def _parse_target(data):
+    pid = int(str(data.get("pid", "")).strip())
+    addr = int(str(data.get("addr", "")).strip(), 0)
+    if not 0 < addr < 2 ** 64:
+        raise ValueError("bad address")
+    return pid, addr
+
+
+@bp.post("/api/ps4/write")
+def api_ps4_write():
+    """Write a typed value or raw hex bytes to process memory (with undo)."""
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        pid, addr = _parse_target(data)
+        vtype = str(data.get("type", "hex"))
+        if vtype not in TYPES and vtype not in ("string", "hex"):
+            return err("unknown value type")
+        blob = encode_value(vtype, data.get("value", ""))
+        if not 0 < len(blob) <= 4096:
+            return err("write 1 to 4096 bytes at a time")
+    except ValueError as e:
+        return err(str(e) or "bad input")
+    if np is None or C.ps4debug is None:
+        return err("numpy and ps4debug are required")
+    c = C.tgt_cfg("ps4")
+    try:
+        res = _run(_checked_write(C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744)), pid, addr, blob,
+                                  bool(data.get("allow_code")), bool(data.get("allow_system"))))
+    except Exception as e:
+        return C.ps4dbg_err(e)
+    if not res["ok"]:
+        out = {"ok": False, "error": res["error"]}
+        if res.get("need_confirm"):
+            out["need_confirm"] = res["need_confirm"]
+        return jsonify(out), (409 if res.get("need_confirm") else 400)
+    entry = {"id": uuid.uuid4().hex[:8], "t": datetime.now().isoformat(timespec="seconds"),
+             "pid": pid, "addr": f"0x{addr:X}", "type": vtype, "old": res["old"].hex(), "new": res["new"].hex(),
+             "process": res["process"].get("name", ""), "title_id": res["process"].get("title_id", ""),
+             "undone": False}
+    with _write_lock:
+        WRITES.append(entry)
+        del WRITES[:-100]
+    log_event("memory", f"PID {pid} {entry['process']} {entry['addr']}: {decode_value(vtype, res['old'])} -> "
+                        f"{decode_value(vtype, res['new'])} ({vtype})")
+    return jsonify({"ok": True, **entry, "old_value": decode_value(vtype, res["old"]),
+                    "new_value": decode_value(vtype, res["new"])})
+
+
+@bp.get("/api/ps4/writes")
+def api_ps4_writes():
+    with _write_lock:
+        items = [dict(w, old_value=decode_value(w["type"], bytes.fromhex(w["old"])),
+                      new_value=decode_value(w["type"], bytes.fromhex(w["new"]))) for w in WRITES[::-1]]
+    return jsonify({"ok": True, "items": items})
+
+
+@bp.post("/api/ps4/undo")
+def api_ps4_undo():
+    data = request.get_json(force=True, silent=True) or {}
+    with _write_lock:
+        w = next((x for x in WRITES if x["id"] == data.get("id")), None)
+    if not w:
+        return err("not in history", 404)
+    if w["undone"]:
+        return err("already undone")
+    c = C.tgt_cfg("ps4")
+    try:
+        res = _run(_checked_write(C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744)), w["pid"], int(w["addr"], 16),
+                                  bytes.fromhex(w["old"]), allow_code=True, allow_system=True))
+    except Exception as e:
+        return C.ps4dbg_err(e)
+    if not res["ok"]:
+        return err(res["error"], 502)
+    w["undone"] = True
+    log_event("memory", f"undo PID {w['pid']} {w['addr']} -> {decode_value(w['type'], bytes.fromhex(w['old']))}")
+    return jsonify({"ok": True})
+
+
+# ---- cheat list (saved addresses) + freeze ---------------------------------
+_cheat_lock = threading.Lock()
+
+
+def _cheats_path():
+    return DATA / "cheats.json"
+
+
+def read_cheats():
+    try:
+        return json.loads(_cheats_path().read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def write_cheats(items):
+    _cheats_path().write_text(json.dumps(items, indent=1), encoding="utf-8")
+
+
+def _cheat_size(it):
+    return TYPES[it["type"]][1] if it["type"] in TYPES else max(1, int(it.get("size") or 16))
+
+
+@bp.get("/api/cheats")
+def api_cheats():
+    items = read_cheats()
+    if request.args.get("live") and items and C.ps4debug is not None:
+        c = C.tgt_cfg("ps4")
+
+        async def go():
+            ps4 = C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744))
+            out = {}
+            async with ps4.pool.get_socket() as (r, w):
+                for it in items:
+                    b = await ps4.read_memory(int(it["pid"]), int(it["addr"], 16), _cheat_size(it),
+                                              reader=r, writer=w)
+                    out[it["id"]] = decode_value(it["type"], b)
+            return out
+
+        try:
+            live = _run(go(), 10)
+            for it in items:
+                it["current"] = live.get(it["id"])
+        except Exception as e:
+            return jsonify({"ok": True, "items": items, "live_error": str(e), "freeze": FREEZER.state()})
+    return jsonify({"ok": True, "items": items, "freeze": FREEZER.state()})
+
+
+@bp.post("/api/cheats/add")
+def api_cheats_add():
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        pid, addr = _parse_target(data)
+    except ValueError as e:
+        return err(str(e) or "bad pid/address")
+    vtype = str(data.get("type", "i32"))
+    if vtype not in TYPES and vtype not in ("string", "hex"):
+        return err("unknown value type")
+    item = {"id": uuid.uuid4().hex[:8], "label": str(data.get("label") or f"0x{addr:X}")[:60],
+            "pid": pid, "addr": f"0x{addr:X}", "type": vtype, "frozen": False, "value": "",
+            "size": int(data.get("size") or 0), "added": datetime.now().isoformat(timespec="seconds")}
+    with _cheat_lock:
+        items = read_cheats()
+        if any(i["pid"] == pid and i["addr"] == item["addr"] and i["type"] == vtype for i in items):
+            return err("already in the list")
+        items.append(item)
+        write_cheats(items)
+    return jsonify({"ok": True, "item": item})
+
+
+@bp.post("/api/cheats/update")
+def api_cheats_update():
+    data = request.get_json(force=True, silent=True) or {}
+    with _cheat_lock:
+        items = read_cheats()
+        it = next((i for i in items if i["id"] == data.get("id")), None)
+        if not it:
+            return err("not found", 404)
+        if "label" in data:
+            it["label"] = str(data["label"]).strip()[:60] or it["addr"]
+        if "pid" in data:
+            try:
+                it["pid"] = int(data["pid"])
+            except ValueError:
+                return err("PID must be a number")
+        if "frozen" in data:
+            want = bool(data["frozen"])
+            if want:
+                val = str(data.get("value", it.get("value", ""))).strip()
+                try:
+                    encode_value(it["type"], val)
+                except ValueError as e:
+                    return err(f"freeze value: {e}")
+                it["value"] = val
+            it["frozen"] = want
+        write_cheats(items)
+    FREEZER.reload()
+    return jsonify({"ok": True, "item": it})
+
+
+@bp.post("/api/cheats/delete")
+def api_cheats_delete():
+    data = request.get_json(force=True, silent=True) or {}
+    with _cheat_lock:
+        write_cheats([i for i in read_cheats() if i["id"] != data.get("id")])
+    FREEZER.reload()
+    return jsonify({"ok": True})
+
+
+class Freezer:
+    """Keeps frozen cheat values written (every 250 ms) on one PS4Debug connection."""
+    INTERVAL = 0.25
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.items = []
+        self.errors = {}
+        self.writes = 0
+        self._wake = threading.Event()
+        self._thread = None
+
+    def state(self):
+        with self.lock:
+            return {"active": len(self.items), "writes": self.writes, "errors": dict(self.errors)}
+
+    def reload(self):
+        items, bad = [], {}
+        for it in read_cheats():
+            if it.get("frozen"):
+                try:
+                    items.append((it["id"], int(it["pid"]), int(it["addr"], 16), encode_value(it["type"], it["value"])))
+                except Exception as e:
+                    bad[it["id"]] = str(e)
+        with self.lock:
+            self.items = items
+            keep = {i[0] for i in items}
+            self.errors = {k: v for k, v in self.errors.items() if k in keep}
+            self.errors.update(bad)
+        if items and self._thread is None:
+            self._thread = threading.Thread(target=self.run, name="freezer", daemon=True)
+            self._thread.start()
+        self._wake.set()
+
+    def run(self):
+        while True:
+            with self.lock:
+                items = list(self.items)
+            if not items:
+                self._wake.wait(5)
+                self._wake.clear()
+                continue
+            try:
+                # one short turn on the shared connection per cycle, so other
+                # requests get in between (PS4Debug serves one client at a time)
+                C.run_async(self._cycle(items), 5)
+            except Exception as e:
+                with self.lock:
+                    for i in items:
+                        self.errors[i[0]] = f"connection: {e or type(e).__name__}"
+                time.sleep(2)
+            time.sleep(self.INTERVAL)
+
+    async def _cycle(self, items):
+        ps4 = C.ps4debug.PS4Debug(C.tgt_cfg("ps4")["ip"], int(C.tgt_cfg("ps4").get("ps4debug_port") or 744))
+        async with ps4.pool.get_socket() as (r, w):
+            for cid, pid, addr, blob in items:
+                st = await ps4.write_memory(pid, addr, blob, reader=r, writer=w)
+                with self.lock:
+                    if "SUCCESS" in str(st):
+                        self.writes += 1
+                        self.errors.pop(cid, None)
+                    else:
+                        self.errors[cid] = f"write failed ({st}); has the game closed?"
+
+
+FREEZER = Freezer()

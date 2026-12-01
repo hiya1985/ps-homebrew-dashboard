@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS Homebrew Dashboard</title>
+<style>
+  :root{
+    --bg:#0b0f17; --panel:#121826; --panel2:#0e1420; --line:#1f2a3c;
+    --txt:#e6edf6; --muted:#8aa0bd; --accent:#1f6feb; --accent2:#2ea043;
+    --danger:#da3633; --warn:#d29922; --mono:ui-monospace,"Cascadia Code",Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+    font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
+  header{display:flex;align-items:center;gap:16px;padding:14px 20px;
+    background:linear-gradient(90deg,#0d1a33,#0b0f17);border-bottom:1px solid var(--line)}
+  header h1{font-size:18px;margin:0;font-weight:650;letter-spacing:.3px}
+  header .sub{color:var(--muted);font-size:12px}
+  .wrap{display:flex;min-height:calc(100vh - 57px)}
+  nav{width:210px;background:var(--panel2);border-right:1px solid var(--line);padding:14px 10px}
+  nav button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--muted);
+    padding:10px 12px;border-radius:8px;cursor:pointer;font-size:14px}
+  nav button:hover{background:#17202f;color:var(--txt)}
+  nav button.on{background:#17263f;color:#fff}
+  main{flex:1;padding:22px 26px;max-width:1000px}
+  .targetbar{display:flex;gap:8px;align-items:center;margin-bottom:18px}
+  .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .seg button{background:none;border:0;color:var(--muted);padding:8px 18px;cursor:pointer;font-weight:600}
+  .seg button.on{background:var(--accent);color:#fff}
+  .pill{margin-left:auto;font-size:12px;color:var(--muted)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:18px}
+  .card h2{margin:0 0 14px;font-size:15px;font-weight:650}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+  label{color:var(--muted);font-size:12px;min-width:96px}
+  input,select{background:var(--panel2);border:1px solid var(--line);color:var(--txt);
+    padding:8px 10px;border-radius:8px;font-size:13px;font-family:inherit}
+  input[type=text]{min-width:200px}
+  button.act{background:var(--accent);border:0;color:#fff;padding:8px 16px;border-radius:8px;
+    cursor:pointer;font-weight:600}
+  button.act:hover{filter:brightness(1.12)}
+  button.ghost{background:#17202f;color:var(--txt);border:1px solid var(--line)}
+  button.danger{background:var(--danger)}
+  .hidden{display:none}
+  .status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px}
+  .stat .k{color:var(--muted);font-size:12px}
+  .stat .v{font-family:var(--mono);margin-top:4px}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+  .dot.up{background:var(--accent2)} .dot.down{background:var(--danger)} .dot.idle{background:var(--muted)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:600}
+  tr:hover td{background:#141c2b}
+  .regionbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;
+    font-family:var(--mono);font-size:12px;color:var(--muted);margin-bottom:8px}
+  .regionbar .pager{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .regionbar button,#mapRows button{padding:4px 10px;font-size:12px;border-radius:6px;cursor:pointer}
+  .muted{color:var(--muted);font-weight:400;font-size:12px}
+  #mapRows td{font-family:var(--mono);font-size:12px;padding:5px 8px;white-space:nowrap}
+  .fname .where{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:2px}
+  .searchrow input[type=search]{min-width:260px}
+  .gamegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+  .game{display:flex;gap:12px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px}
+  .game img,.game .noicon{width:72px;height:72px;border-radius:8px;flex:none;object-fit:cover;background:#0a0f18}
+  .game .t{font-weight:600;line-height:1.25}
+  .game .m{color:var(--muted);font-size:12px;font-family:var(--mono)}
+  .game .b{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+  .game button,.mini{padding:3px 9px;font-size:12px;border-radius:6px;cursor:pointer}
+  .badge{display:inline-block;font-size:11px;padding:0 6px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}
+  .badge.ok{color:#3fb950;border-color:#23863655} .badge.bad{color:#f85149;border-color:#f8514955} .badge.warn{color:var(--warn)}
+  .bar{height:8px;background:#060a12;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:8px 0}
+  .bar>div{height:100%;width:0;background:var(--accent);transition:width .3s}
+  .upload{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0}
+  .stsec{margin-top:16px} .stsec h3{font-size:14px;margin:0 0 6px;display:flex;justify-content:space-between}
+  .strow{display:grid;grid-template-columns:minmax(120px,260px) 1fr 90px;gap:10px;align-items:center;font-size:12px;padding:3px 0}
+  .strow .n{font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .strow .v{text-align:right;font-family:var(--mono);color:var(--muted)}
+  .strow .bar{margin:0}
+  .hx-chg{background:#9e6a0355;color:#ffd166;border-radius:2px}
+  #memOut .hb{cursor:pointer;border-radius:2px} #memOut .hb:hover{background:#1f6feb55}
+  #memOut .hb.sel{background:#1f6feb;color:#fff}
+  .editrow{margin-top:10px;margin-bottom:4px}
+  .editwarn{margin-top:12px;border:1px solid #d2992266;background:#d2992214;border-radius:10px;padding:10px 14px;font-size:13px}
+  .editwarn b:first-child{color:var(--warn)}
+  .editwarn ul{margin:6px 0 8px;padding-left:20px} .editwarn li{margin:2px 0}
+  .editwarn code{font-family:var(--mono);font-size:12px}
+  .editwarn.ack ul{display:none}
+  .locked{opacity:.45}
+  #cheatRows input[type=text]{min-width:0;width:110px;padding:4px 8px}
+  .frz{color:#58a6ff;font-weight:600}
+  textarea{background:var(--panel2);border:1px solid var(--line);color:var(--txt);padding:8px 10px;border-radius:8px;font:13px var(--mono)}
+  td.mono{font-family:var(--mono);font-size:12px}
+  .fname{cursor:pointer}
+  .fname:hover{color:#6cb0ff;text-decoration:underline}
+  pre{background:#060a12;border:1px solid var(--line);border-radius:8px;padding:12px;
+    overflow:auto;font-family:var(--mono);font-size:12px;max-height:420px}
+  .log{font-family:var(--mono);font-size:12px;color:var(--muted);white-space:pre-wrap;
+    background:#060a12;border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:10px;min-height:20px}
+  .crumbs{font-family:var(--mono);font-size:12px;color:var(--muted);margin-bottom:10px}
+  .crumbs span{cursor:pointer;color:#6cb0ff}
+  .note{color:var(--warn);font-size:12px}
+  .ps4only{font-size:11px;color:var(--muted);border:1px solid var(--line);padding:1px 6px;border-radius:6px;margin-left:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>PS Homebrew Dashboard</h1>
+  <span class="sub">local control panel for your jailbroken PS4 / PS5</span>
+</header>
+
+<div class="wrap">
+  <nav>
+    <button data-view="status" class="on">Status</button>
+    <button data-view="games">Games &amp; saves</button>
+    <button data-view="packages">Packages</button>
+    <button data-view="payload">Payload sender</button>
+    <button data-view="files">File manager</button>
+    <button data-view="debug">PS4Debug <span class="ps4only">PS4</span></button>
+    <button data-view="storage">Storage</button>
+    <button data-view="activity">Activity log</button>
+    <button data-view="settings">Settings</button>
+  </nav>
+
+  <main>
+    <div class="targetbar">
+      <div class="seg" id="targetSeg">
+        <button data-t="ps4" class="on">PS4</button>
+        <button data-t="ps5">PS5</button>
+      </div>
+      <span class="pill" id="targetInfo"></span>
+    </div>
+
+    <!-- STATUS -->
+    <section id="view-status">
+      <div class="card">
+        <h2>Connection status</h2>
+        <div class="row"><button class="act" onclick="refreshStatus()">Refresh</button></div>
+        <div class="status-grid" id="statusGrid"></div>
+      </div>
+    </section>
+
+    <!-- PAYLOAD -->
+    <section id="view-payload" class="hidden">
+      <div class="card">
+        <h2>Send payload / ELF to loader</h2>
+        <p class="note">The console's payload loader must already be running (jailbroken + HEN).</p>
+        <div class="row"><label>Payload file</label><input type="file" id="payloadFile"></div>
+        <div class="row"><label>Loader port</label><input type="text" id="payloadPort" style="min-width:90px"></div>
+        <div class="row">
+          <label>Auto-wait</label>
+          <input type="checkbox" id="payloadWait" checked style="min-width:auto;width:auto">
+          <span style="color:var(--muted);font-size:12px">retry until the loader is armed, then send instantly</span>
+        </div>
+        <div class="row"><label>Wait timeout</label><input type="text" id="payloadWaitTimeout" value="60" style="min-width:70px"><span style="color:var(--muted);font-size:12px">seconds</span></div>
+        <div class="row"><button class="act" onclick="sendPayload()">Send payload</button><button class="ghost" onclick="saveFavFromPicker()">☆ Save to favourites</button></div>
+        <div class="log" id="payloadLog"></div>
+      </div>
+      <div class="card">
+        <h2>Favourite payloads</h2>
+        <div class="row">
+          <input type="text" id="favPath" placeholder="add from a path on this PC, e.g. D:\PS4 APP\ps4debug_v1.1.19.bin" style="flex:1;min-width:300px" autocomplete="off">
+          <button class="ghost" onclick="addFavPath()">Add</button>
+        </div>
+        <table><thead><tr><th>Payload</th><th>Size</th><th title="send automatically when the PS4 boots">Auto-send</th><th title="skip auto-send when this port is already open (payload already running)">Skip if port open</th><th></th></tr></thead><tbody id="favRows"></tbody></table>
+        <div class="row" style="margin-top:12px">
+          <label style="min-width:auto"><input type="checkbox" id="watchToggle" onchange="setWatch(this.checked)"> Auto-send when the PS4 comes online</label>
+          <span class="muted" id="watchState"></span>
+        </div>
+        <p class="note" style="margin:0">The dashboard pings the PS4 every 5 s while it's running. When the console comes online it waits 20 s for GoldHEN, then sends each payload ticked for auto-send.</p>
+      </div>
+    </section>
+
+    <!-- FILES -->
+    <section id="view-files" class="hidden">
+      <div class="card">
+        <h2>FTP file manager</h2>
+        <div class="crumbs" id="crumbs"></div>
+        <div class="row">
+          <input type="text" id="pathBox" value="/" style="min-width:320px">
+          <button class="ghost" onclick="listDir(document.getElementById('pathBox').value)">Go</button>
+          <button class="ghost" onclick="mkdirPrompt()">New folder</button>
+          <label style="min-width:auto">Upload</label>
+          <input type="file" id="uploadFile">
+          <button class="ghost" onclick="uploadHere()">Upload here</button>
+        </div>
+        <div class="row searchrow">
+          <input type="search" id="fileSearch" placeholder="🔍 Filter this folder… (Enter = search all subfolders, * and ? wildcards)" autocomplete="off" oninput="filterFiles()" style="flex:1;min-width:260px">
+          <button class="act" id="deepSearchBtn" onclick="deepSearch()" title="Search every folder under the current path on the console">Search subfolders</button>
+          <button class="ghost hidden" id="stopSearchBtn" onclick="stopSearch()">Stop</button>
+        </div>
+        <div class="log hidden" id="searchStatus"></div>
+        <table><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Perms</th><th></th></tr></thead>
+          <tbody id="fileRows"></tbody></table>
+        <div class="log" id="ftpLog"></div>
+      </div>
+    </section>
+
+    <!-- DEBUG -->
+    <section id="view-debug" class="hidden">
+      <div class="card">
+        <h2>PS4Debug <span class="ps4only">PS4 only</span></h2>
+        <div class="row">
+          <button class="act" onclick="getKbase()">Kernel base</button>
+          <button class="ghost" onclick="loadProcs()">Process list</button>
+          <button class="ghost" onclick="notifyPrompt()">Send notification</button>
+          <button class="danger" onclick="rebootConsole()">Reboot console</button>
+        </div>
+        <div class="log" id="dbgLog"></div>
+      </div>
+      <div class="card">
+        <h2>Process memory</h2>
+        <div class="row">
+          <label>PID</label><input type="text" id="memPid" name="mem-pid" autocomplete="off" inputmode="numeric" style="min-width:90px">
+          <label style="min-width:auto">Address</label><input type="text" id="memAddr" name="mem-addr" autocomplete="off" placeholder="blank = process base" style="min-width:170px">
+          <label style="min-width:auto">Length</label><input type="text" id="memLen" name="mem-len" autocomplete="off" inputmode="numeric" value="256" placeholder="1–65536" title="bytes per page, decimal or 0x hex (max 65536)" style="min-width:90px">
+          <button class="act" id="memReadBtn" onclick="readMem()">Read</button>
+          <button class="ghost" onclick="fullRegion()" title="View the whole memory region containing this address, page by page">Full region</button>
+          <button class="ghost" onclick="loadMaps()" title="List every memory region of this process">Memory map</button>
+        </div>
+        <div class="regionbar hidden" id="memRegion">
+          <span id="memRegionInfo"></span>
+          <span class="pager">
+            <button class="ghost" onclick="memPage('first')" title="Region start">⏮</button>
+            <button class="ghost" onclick="memPage('prev')">◀ Prev</button>
+            <span id="memPageInfo"></span>
+            <button class="ghost" onclick="memPage('next')">Next ▶</button>
+            <button class="ghost" onclick="memPage('last')" title="Region end">⏭</button>
+            <button class="ghost" onclick="downloadRegion()" title="Save the whole region as a .bin file">Download region</button>
+          </span>
+        </div>
+        <div class="row hextools">
+          <label style="min-width:auto">Go to offset</label><input type="text" id="memGoto" placeholder="+0x100" style="min-width:90px;width:90px" autocomplete="off">
+          <button class="ghost" onclick="memGoto()">Go</button>
+          <label style="min-width:auto"><input type="checkbox" id="memDiff" checked> highlight changes</label>
+          <label style="min-width:auto"><input type="checkbox" id="memAuto" onchange="memAutoToggle()"> auto-refresh 1 s</label>
+          <span class="muted" id="memCopyMsg" style="margin-left:auto"></span>
+          <button class="ghost" onclick="memCopy('hex')">Copy hex</button>
+          <button class="ghost" onclick="memCopy('c')">Copy C array</button>
+          <button class="ghost" onclick="memCopy('py')">Copy Python</button>
+        </div>
+        <pre id="memOut">(no read yet)</pre>
+        <div class="editwarn" id="editWarn">
+          <b>⚠ Memory editor: read before writing</b>
+          <ul>
+            <li>Writing the wrong bytes can <b>crash the game or freeze the console</b>. Unsaved progress is lost, and a crash during saving can corrupt the save.</li>
+            <li>Only edit <b>games</b> (<code>eboot.bin</code>). System processes like SceShellUI or fs_cleaner run the console itself.</li>
+            <li><b>Back up your saves first</b> (Games &amp; saves → Saves → Back up now).</li>
+            <li><b>Offline only.</b> Editing or freezing values in online play can get your account banned and spoils the game for others.</li>
+            <li>Addresses change every time a game starts. Re-check saved addresses after a restart before setting or freezing them.</li>
+          </ul>
+          <label style="min-width:auto"><input type="checkbox" id="editAck"> I understand. Enable writing.</label>
+        </div>
+        <div class="row editrow">
+          <label style="min-width:auto">Write at</label><input type="text" id="edAddr" placeholder="click a byte above" style="min-width:150px;width:150px" autocomplete="off">
+          <select id="edType"><option value="hex">hex bytes</option><option value="i32">4-byte int</option><option value="u32">4-byte unsigned</option><option value="i16">2-byte int</option><option value="u8">1 byte</option><option value="i64">8-byte int</option><option value="f32">float</option><option value="f64">double</option><option value="string">text</option></select>
+          <input type="text" id="edValue" placeholder="e.g. 90 90 or 999" style="min-width:160px;flex:1" autocomplete="off">
+          <button class="act" onclick="editWrite()">Write</button>
+          <button class="ghost" onclick="addCheatFromEditor()">☆ Save address</button>
+        </div>
+        <div class="muted" id="edMsg"></div>
+      </div>
+      <div class="card">
+        <h2>Saved addresses <span class="muted">live values · set · freeze</span></h2>
+        <table><thead><tr><th>Label</th><th>PID</th><th>Address</th><th>Type</th><th>Current</th><th>Set to</th><th title="keep writing this value every 250 ms">Freeze</th><th></th></tr></thead><tbody id="cheatRows"></tbody></table>
+        <div class="muted" id="cheatMsg" style="margin-top:6px"></div>
+      </div>
+      <div class="card">
+        <h2>Write history <span class="muted">undo puts the old bytes back (kept until the dashboard restarts)</span></h2>
+        <table><thead><tr><th>When</th><th>Process</th><th>Address</th><th>Old → new</th><th></th></tr></thead><tbody id="writeRows"></tbody></table>
+      </div>
+      <div class="card">
+        <h2>Memory search <span class="muted">find a value, narrow it down, then edit or save it</span></h2>
+        <div class="row">
+          <label style="min-width:auto">PID</label><input type="text" id="scanPid" style="min-width:70px;width:70px" autocomplete="off" inputmode="numeric">
+          <label style="min-width:auto">Type</label>
+          <select id="scanType"><option value="i32">4-byte int</option><option value="u32">4-byte unsigned</option><option value="i16">2-byte int</option><option value="u8">1 byte</option><option value="i64">8-byte int</option><option value="f32">float</option><option value="f64">double</option><option value="string">text</option><option value="hex">hex bytes</option></select>
+          <label style="min-width:auto">Value</label><input type="text" id="scanValue" style="min-width:140px" autocomplete="off">
+          <select id="scanRegions"><option value="rw">writable memory (faster)</option><option value="all">all readable memory</option></select>
+          <button class="act" id="scanFirstBtn" onclick="scanFirst()">First scan</button>
+        </div>
+        <div class="row">
+          <select id="scanMode"><option value="exact">value is now</option><option value="changed">changed</option><option value="unchanged">unchanged</option><option value="increased">increased</option><option value="decreased">decreased</option></select>
+          <button class="act" id="scanNextBtn" onclick="scanNext()" disabled>Next scan</button>
+          <button class="ghost" id="scanStopBtn" onclick="scanStop()" disabled>Stop</button>
+          <button class="ghost" id="scanRefreshBtn" onclick="scanRefresh()" disabled>Refresh values</button>
+          <span class="muted" id="scanStatus">Pick a process, type the value you see in game, press First scan. Change it in game, then Next scan.</span>
+        </div>
+        <div class="bar hidden" id="scanBarWrap"><div id="scanBar"></div></div>
+        <div style="max-height:360px;overflow:auto"><table><thead><tr><th>Address</th><th>Value</th><th></th></tr></thead><tbody id="scanRows"></tbody></table></div>
+        <div class="row" style="margin-top:8px"><button class="ghost" onclick="scanPage(-1)">◀</button><span class="muted" id="scanPageInfo"></span><button class="ghost" onclick="scanPage(1)">▶</button></div>
+      </div>
+      <div class="card">
+        <h2>Notifications</h2>
+        <div class="row">
+          <input type="text" id="notifyText" placeholder="message to show on the PS4" style="flex:1;min-width:260px" maxlength="200" autocomplete="off">
+          <button class="act" onclick="sendNotify()">Send</button>
+        </div>
+        <table><thead><tr><th>When</th><th>Message</th><th></th></tr></thead><tbody id="notifyRows"></tbody></table>
+      </div>
+      <div class="card hidden" id="mapCard">
+        <h2>Memory map <span class="muted" id="mapSummary"></span></h2>
+        <div class="row">
+          <input type="text" id="mapFilter" placeholder="filter by name or address" autocomplete="off" oninput="renderMaps()">
+          <label style="min-width:auto"><input type="checkbox" id="mapAll" onchange="renderMaps()"> show unreadable</label>
+        </div>
+        <div style="max-height:420px;overflow:auto">
+          <table><thead><tr><th>Name</th><th>Start</th><th>End</th><th>Size</th><th>Perms</th><th></th></tr></thead><tbody id="mapRows"></tbody></table>
+        </div>
+        <div class="log" id="mapNote"></div>
+      </div>
+      <div class="card">
+        <h2>Processes</h2>
+        <table><thead><tr><th>Name</th><th>PID</th><th></th></tr></thead><tbody id="procRows"></tbody></table>
+      </div>
+    </section>
+
+    <!-- GAMES & SAVES -->
+    <section id="view-games" class="hidden">
+      <div class="card">
+        <h2>Installed games &amp; apps <span class="muted" id="gamesSummary"></span></h2>
+        <div class="row">
+          <button class="act" onclick="loadGames(true)">Refresh</button>
+          <input type="search" id="gamesFilter" placeholder="filter by title or ID" oninput="renderGames()" autocomplete="off">
+        </div>
+        <div class="gamegrid" id="gamesGrid"><div class="muted">loading…</div></div>
+      </div>
+      <div class="card hidden" id="savesCard">
+        <h2>Saves · <span id="savesTitle"></span></h2>
+        <p class="note">Saves are encrypted to this console and user. A backup restores on the same console and the same user. Close the game before restoring.</p>
+        <table><thead><tr><th>User</th><th>Saves</th><th>Size</th><th></th></tr></thead><tbody id="savesUsers"></tbody></table>
+        <h2 style="margin-top:18px">Backups on this PC</h2>
+        <table><thead><tr><th>Date</th><th>User</th><th>Files</th><th>Size</th><th>Note</th><th></th></tr></thead><tbody id="savesBackups"></tbody></table>
+        <div class="log" id="savesLog"></div>
+      </div>
+      <div class="card">
+        <h2>All save backups <span class="muted">stored in the dashboard's data\backups folder</span></h2>
+        <table><thead><tr><th>Date</th><th>Game</th><th>User</th><th>Size</th><th>Note</th><th></th></tr></thead><tbody id="allBackups"></tbody></table>
+      </div>
+    </section>
+
+    <!-- PACKAGES -->
+    <section id="view-packages" class="hidden">
+      <div class="card">
+        <h2>Packages on this PC <span class="muted" id="pkgSummary"></span></h2>
+        <p class="note">Uploads go to <b>/data/pkg</b>. Then on the PS4: GoldHEN menu → Package Installer → pick the file.</p>
+        <div class="row">
+          <button class="act" onclick="loadPkgs()">Refresh</button>
+          <input type="search" id="pkgFilter" placeholder="filter by name, title or ID" oninput="renderPkgs()" autocomplete="off">
+          <select id="pkgKind" onchange="renderPkgs()"><option value="">all types</option><option>game</option><option>update</option><option>DLC</option><option>app</option></select>
+        </div>
+        <div class="row">
+          <input type="text" id="pkgPath" placeholder="or paste a full path, e.g. D:\PS4 APP\game.pkg" style="flex:1;min-width:300px" autocomplete="off">
+          <button class="ghost" onclick="inspectPkgPath()">Check</button>
+          <button class="ghost" onclick="uploadPkg($('pkgPath').value)">Upload</button>
+        </div>
+        <div class="upload hidden" id="pkgUpload">
+          <div class="row" style="margin:0;justify-content:space-between"><span id="pkgUpName"></span><button class="ghost" onclick="cancelPkgUpload()">Cancel</button></div>
+          <div class="bar"><div id="pkgUpBar"></div></div>
+          <div class="muted" id="pkgUpInfo"></div>
+        </div>
+        <div class="log hidden" id="pkgLog"></div>
+        <div style="max-height:520px;overflow:auto;margin-top:10px">
+          <table><thead><tr><th>Package</th><th>ID</th><th>Type</th><th>Version</th><th>Firmware</th><th>Size</th><th></th></tr></thead><tbody id="pkgRows"></tbody></table>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Waiting on the console <span class="muted">/data/pkg</span></h2>
+        <table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody id="pkgRemote"></tbody></table>
+      </div>
+    </section>
+
+    <!-- STORAGE -->
+    <section id="view-storage" class="hidden">
+      <div class="card">
+        <h2>Storage overview</h2>
+        <p class="note">Shows what is using space. The console's FTP server can't report free space, so check that in PS4 Settings → Storage.</p>
+        <div class="row"><button class="act" id="storageBtn" onclick="scanStorage()">Scan</button><span class="muted" id="storageStatus"></span></div>
+        <div id="storageOut"></div>
+      </div>
+    </section>
+
+    <!-- ACTIVITY -->
+    <section id="view-activity" class="hidden">
+      <div class="card">
+        <h2>Activity log <span class="muted">everything the dashboard sent to the console</span></h2>
+        <div class="row">
+          <select id="actKind" onchange="loadActivity()"><option value="">everything</option><option value="notify">notifications</option><option value="payload">payloads</option><option value="package">packages</option><option value="save">saves</option><option value="reboot">reboots</option></select>
+          <button class="ghost" onclick="loadActivity()">Refresh</button>
+          <button class="ghost danger" onclick="clearActivity()">Clear log</button>
+        </div>
+        <table><thead><tr><th>When</th><th>Type</th><th>What</th><th></th></tr></thead><tbody id="actRows"></tbody></table>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="hidden">
+      <div class="card">
+        <h2>PS4</h2>
+        <div class="row"><label>IP</label><input type="text" id="ps4_ip"></div>
+        <div class="row"><label>FTP port</label><input type="text" id="ps4_ftp_port" style="min-width:90px"></div>
+        <div class="row"><label>Payload port</label><input type="text" id="ps4_payload_port" style="min-width:90px"></div>
+        <div class="row"><label>PS4Debug port</label><input type="text" id="ps4_ps4debug_port" style="min-width:90px"></div>
+        <div class="row"><label>Firmware</label><input type="text" id="ps4_firmware" placeholder="e.g. 9.00" style="min-width:90px"><span class="note">used to check if a package will run on your console</span></div>
+        <div class="row" style="align-items:flex-start"><label>Package folders</label><textarea id="ps4_pkg_dirs" rows="3" placeholder="one folder per line, e.g. D:\PS4 APP" style="min-width:320px"></textarea><span class="note">folders on this PC listed in Packages</span></div>
+      </div>
+      <div class="card">
+        <h2>PS5</h2>
+        <div class="row"><label>IP</label><input type="text" id="ps5_ip"></div>
+        <div class="row"><label>FTP port</label><input type="text" id="ps5_ftp_port" style="min-width:90px"></div>
+        <div class="row"><label>Payload port</label><input type="text" id="ps5_payload_port" style="min-width:90px"></div>
+        <div class="row"><label>Debug port</label><input type="text" id="ps5_debug_port" style="min-width:90px"><span class="note">0 = disabled</span></div>
+      </div>
+      <div class="row"><button class="act" onclick="saveSettings()">Save settings</button><span class="log" id="setLog" style="margin:0"></span></div>
+    </section>
+  </main>
+</div>
+
+<script>
+let TARGET = "ps4";
+let CFG = null;
+
+const $ = id => document.getElementById(id);
+async function api(url, opts){ const r = await fetch(url, opts); return r.json(); }
+
+// nav
+document.querySelectorAll("nav button").forEach(b=>{
+  b.onclick=()=>{
+    document.querySelectorAll("nav button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on");
+    const v=b.dataset.view;
+    document.querySelectorAll("main section").forEach(s=>s.classList.add("hidden"));
+    $("view-"+v).classList.remove("hidden");
+    if(v==="status") refreshStatus();
+    if(v==="files") listDir($("pathBox").value||"/");
+    if(v==="settings") fillSettings();
+    if(typeof window["view_"+v]==="function") window["view_"+v]();   // extras.js views
+  };
+});
+
+// target toggle
+$("targetSeg").querySelectorAll("button").forEach(b=>{
+  b.onclick=()=>{
+    $("targetSeg").querySelectorAll("button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on"); TARGET=b.dataset.t;
+    updateTargetInfo(); const active=document.querySelector("nav button.on").dataset.view;
+    if(active==="status") refreshStatus();
+    if(active==="files") listDir("/");
+    if(active==="payload") $("payloadPort").value = CFG[TARGET].payload_port;
+  };
+});
+
+function updateTargetInfo(){
+  if(!CFG) return;
+  $("targetInfo").textContent = TARGET.toUpperCase()+" @ "+CFG[TARGET].ip;
+}
+
+async function loadConfig(){
+  const r = await api("/api/config"); CFG=r.config; updateTargetInfo();
+  $("payloadPort").value = CFG[TARGET].payload_port;
+}
+
+// STATUS
+async function refreshStatus(){
+  const g=$("statusGrid"); g.innerHTML="<div class='stat'>probing…</div>";
+  const r=await api("/api/status?target="+TARGET);
+  if(!r.ok){ g.innerHTML="<div class='stat'>"+escH(r.error)+"</div>"; return; }
+  let html="<div class='stat'><div class='k'>IP</div><div class='v'>"+escH(r.ip)+"</div></div>";
+  for(const [k,info] of Object.entries(r.ports)){
+    let dot,txt;
+    if(info.sendonly){ dot="idle"; txt="send-only"; }      // binloader: not probed
+    else if(info.open){ dot="up"; txt="open"; }
+    else { dot="down"; txt="closed"; }
+    html+="<div class='stat'><div class='k'>"+k.replace('_port','')+" ("+info.port+")</div>"
+       +"<div class='v'><span class='dot "+dot+"'></span>"+txt+"</div></div>";
+  }
+  g.innerHTML=html;
+}
+
+// PAYLOAD
+async function sendPayload(){
+  const f=$("payloadFile").files[0];
+  if(!f){ $("payloadLog").textContent="pick a file first"; return; }
+  const wait=$("payloadWait").checked;
+  const fd=new FormData(); fd.append("file",f); fd.append("target",TARGET);
+  fd.append("port",$("payloadPort").value);
+  fd.append("wait",wait?"1":"0");
+  fd.append("wait_timeout",$("payloadWaitTimeout").value||"60");
+  $("payloadLog").textContent = wait
+     ? ("waiting for loader on port "+$("payloadPort").value+", will send "+f.name+" the moment it is armed …")
+     : ("sending "+f.name+" …");
+  const r=await api("/api/payload",{method:"POST",body:fd});
+  $("payloadLog").textContent = r.ok
+     ? ("sent "+r.sent+" bytes of "+r.name+" to "+r.ip+":"+r.port+"  ("+r.attempts+" attempt"+(r.attempts==1?"":"s")+")")
+     : ("error: "+r.error);
+}
+
+// FILES
+let CURDIR="/", CURENTRIES=[], SEARCH_CTRL=null;
+const escH=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtBytes=n=>n>=1073741824?(n/1073741824).toFixed(2)+" GB":n>=1048576?(n/1048576).toFixed(1)+" MB":n>=1024?(n/1024).toFixed(1)+" KB":n+" B";
+// one row; paths go in data-* attributes so any file name is safe
+function fileRow(e, full, where){
+  const p=escH(full), icon=e.type==="dir"?"📁 ":e.type==="link"?"🔗 ":"📄 ";
+  return "<tr><td class='fname' data-act='"+(e.type==="dir"?"open":"dl")+"' data-p=\""+p+"\">"+icon+escH(e.name)
+    +(where?"<div class='where'>"+escH(where)+"</div>":"")+"</td>"
+    +"<td>"+e.type+"</td><td>"+(e.type==="file"?fmtBytes(e.size):"")+"</td><td style='font-family:var(--mono);font-size:11px'>"+escH(e.perms)+"</td>"
+    +"<td>"+(e.type==="file"?"<button class='ghost' data-act='dl' data-p=\""+p+"\" title='Download'>↓</button> ":"")
+    +(where?"<button class='ghost' data-act='open' data-p=\""+escH(where)+"\" title='Open containing folder'>📂</button> ":"")
+    +"<button class='ghost danger' data-act='rm' data-t='"+e.type+"' data-p=\""+p+"\" title='Delete'>✕</button></td></tr>";
+}
+$("fileRows").addEventListener("click",ev=>{
+  const el=ev.target.closest("[data-act]"); if(!el)return;
+  const p=el.dataset.p, a=el.dataset.act;
+  if(a==="open") listDir(p); else if(a==="dl") dl(p); else if(a==="rm") rm(p, el.dataset.t);
+});
+async function listDir(path){
+  stopSearch();
+  $("pathBox").value=path;
+  const r=await api("/api/ftp/list?target="+TARGET+"&path="+encodeURIComponent(path));
+  const tb=$("fileRows");
+  if(!r.ok){ tb.innerHTML=""; $("ftpLog").textContent=r.error; return; }
+  $("ftpLog").textContent="";
+  if(r.path!==CURDIR) $("fileSearch").value="";   // new folder: start unfiltered
+  CURDIR=r.path; CURENTRIES=r.entries;
+  renderCrumbs(r.path);
+  $("searchStatus").classList.add("hidden");
+  filterFiles();
+}
+function filterFiles(){
+  if(SEARCH_CTRL)return;                       // a subfolder search owns the table
+  const q=$("fileSearch").value.trim().toLowerCase();
+  const wild=/[*?]/.test(q), re=wild?new RegExp("^"+q.replace(/[.+^${}()|[\]\\]/g,"\\$&").replace(/\*/g,".*").replace(/\?/g,".")+"$"):null;
+  const hit=n=>!q||(wild?re.test(n.toLowerCase()):n.toLowerCase().includes(q));
+  const base=CURDIR.endsWith("/")?CURDIR:CURDIR+"/";
+  let html="";
+  if(CURDIR!=="/"&&!q){ const up=CURDIR.replace(/\/[^/]*\/?$/,"")||"/";
+    html+="<tr><td class='fname' data-act='open' data-p=\""+escH(up)+"\">.. (up)</td><td>dir</td><td></td><td></td><td></td></tr>"; }
+  const shown=CURENTRIES.filter(e=>hit(e.name));
+  for(const e of shown) html+=fileRow(e, base+e.name);
+  $("fileRows").innerHTML=html||("<tr><td colspan=5>"+(q?"no matches in this folder. Press Enter or 'Search subfolders' to search deeper.":"(empty)")+"</td></tr>");
+  $("ftpLog").textContent=q?(shown.length+" of "+CURENTRIES.length+" items in "+CURDIR+" match"):"";
+}
+async function deepSearch(){
+  const q=$("fileSearch").value.trim();
+  if(!q){ $("fileSearch").focus(); $("ftpLog").textContent="type a name to search for"; return; }
+  stopSearch();
+  const ctrl=new AbortController(); SEARCH_CTRL=ctrl;
+  $("deepSearchBtn").disabled=true; $("stopSearchBtn").classList.remove("hidden");
+  const st=$("searchStatus"); st.classList.remove("hidden"); st.textContent="searching "+CURDIR+" for “"+q+"” …";
+  $("ftpLog").textContent="";
+  const tb=$("fileRows"); tb.innerHTML=""; let n=0;
+  try{
+    const res=await fetch("/api/ftp/search?target="+TARGET+"&path="+encodeURIComponent(CURDIR)+"&q="+encodeURIComponent(q),{signal:ctrl.signal});
+    if(!res.ok||!(res.headers.get("content-type")||"").includes("ndjson")){
+      const j=await res.json().catch(()=>({error:res.statusText})); st.textContent="error: "+j.error; return; }
+    const rd=res.body.getReader(), dec=new TextDecoder(); let buf="";
+    for(;;){
+      const {value,done}=await rd.read(); if(done)break;
+      buf+=dec.decode(value,{stream:true}); let i;
+      while((i=buf.indexOf("\n"))>=0){
+        const ln=buf.slice(0,i); buf=buf.slice(i+1); if(!ln)continue;
+        const m=JSON.parse(ln);
+        if(m.hit){ n++; tb.insertAdjacentHTML("beforeend", fileRow(m.hit, m.hit.path, m.hit.dir)); }
+        else if(m.progress) st.textContent="searching… "+m.progress.dirs+" folders scanned, "+m.progress.hits+" found · "+m.progress.current;
+        else if(m.done){ const d=m.done;
+          st.textContent=d.hits+" match"+(d.hits==1?"":"es")+" for “"+q+"” under "+CURDIR+" · "+d.dirs+" folders in "+d.secs+"s"
+            +(d.errors?" · "+d.errors+" folders not readable":"")+(d.stopped?" · "+d.stopped:""); }
+      }
+    }
+    if(!n) tb.innerHTML="<tr><td colspan=5>no matches</td></tr>";
+  }catch(e){
+    if(e.name==="AbortError") st.textContent="search stopped · "+n+" found so far";
+    else st.textContent="error: "+e;
+  }finally{
+    if(SEARCH_CTRL===ctrl){ SEARCH_CTRL=null; $("deepSearchBtn").disabled=false; $("stopSearchBtn").classList.add("hidden"); }
+  }
+}
+function stopSearch(){ if(SEARCH_CTRL){ SEARCH_CTRL.abort(); SEARCH_CTRL=null; $("deepSearchBtn").disabled=false; $("stopSearchBtn").classList.add("hidden"); } }
+$("fileSearch").addEventListener("keydown",e=>{
+  if(e.key==="Enter"){ e.preventDefault(); deepSearch(); }
+  else if(e.key==="Escape"){ $("fileSearch").value=""; stopSearch(); $("searchStatus").classList.add("hidden"); filterFiles(); }
+});
+function renderCrumbs(path){
+  const parts=path.split("/").filter(Boolean); let acc="";
+  let h="<span data-path='/'>/</span>";
+  for(const p of parts){ acc+="/"+p;
+    h+=" <span data-path=\""+escH(acc)+"\">"+escH(p)+"</span> /"; }
+  const c=$("crumbs"); c.innerHTML=h;
+  c.querySelectorAll("span[data-path]").forEach(s=>s.onclick=()=>listDir(s.dataset.path));
+}
+function dl(path){ window.location="/api/ftp/download?target="+TARGET+"&path="+encodeURIComponent(path); }
+async function rm(path,type){
+  if(!confirm("Delete "+path+" ?")) return;
+  const r=await api("/api/ftp/op",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({target:TARGET,op:type==="dir"?"rmdir":"delete",path})});
+  $("ftpLog").textContent=r.ok?("deleted "+path):("error: "+r.error);
+  listDir($("pathBox").value);
+}
+async function mkdirPrompt(){
+  const name=prompt("New folder name:"); if(!name) return;
+  const base=$("pathBox").value; const full=(base.endsWith("/")?base:base+"/")+name;
+  const r=await api("/api/ftp/op",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({target:TARGET,op:"mkdir",path:full})});
+  $("ftpLog").textContent=r.ok?("created "+full):("error: "+r.error);
+  listDir(base);
+}
+async function uploadHere(){
+  const f=$("uploadFile").files[0]; if(!f){ $("ftpLog").textContent="pick a file"; return; }
+  const fd=new FormData(); fd.append("file",f); fd.append("target",TARGET); fd.append("path",$("pathBox").value);
+  $("ftpLog").textContent="uploading "+f.name+" …";
+  const r=await api("/api/ftp/upload",{method:"POST",body:fd});
+  $("ftpLog").textContent=r.ok?("uploaded -> "+r.dest):("error: "+r.error);
+  listDir($("pathBox").value);
+}
+
+// DEBUG (PS4)
+function requirePs4(){ if(TARGET!=="ps4"){ $("dbgLog").textContent="PS4Debug is PS4-only. Switch target to PS4."; return false;} return true; }
+async function getKbase(){ if(!requirePs4())return;
+  $("dbgLog").textContent="…"; const r=await api("/api/ps4/kbase");
+  $("dbgLog").textContent=r.ok?("kernel base: "+r.kernel_base):("error: "+r.error); }
+async function loadProcs(){ if(!requirePs4())return;
+  $("dbgLog").textContent="loading processes…"; const r=await api("/api/ps4/procs");
+  if(!r.ok){ $("dbgLog").textContent="error: "+r.error; return; }
+  $("dbgLog").textContent=r.processes.length+" processes";
+  const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  $("procRows").innerHTML=r.processes.map(p=>"<tr><td>"+esc(p.name)+"</td><td>"+(+p.pid)
+    +"</td><td><button class='ghost' onclick='usePid("+(+p.pid)+")'>use PID</button></td></tr>").join("");
+}
+function usePid(pid){
+  $("memPid").value=pid; $("memAddr").value="";   // old address belonged to the previous process
+  $("memOut").textContent="PID "+pid+" selected. Leave Address blank to start at the process base, then Read.";
+  $("memPid").closest(".card").scrollIntoView({behavior:"smooth",block:"center"}); $("memAddr").focus();
+}
+async function notifyPrompt(){ if(!requirePs4())return;
+  const m=prompt("Notification text:","Hello from PS Homebrew Dashboard"); if(m===null)return;
+  const r=await api("/api/ps4/notify",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:m})});
+  $("dbgLog").textContent=r.ok?"notification sent":("error: "+r.error); }
+async function rebootConsole(){ if(!requirePs4())return;
+  if(!confirm("Reboot the PS4 now?"))return;
+  const r=await api("/api/ps4/reboot",{method:"POST"});
+  $("dbgLog").textContent=r.ok?"reboot command sent":("error: "+r.error); }
+const MAX_VIEW=65536;
+let MEMREG=null, MEMPID=null, MAPS=null, MAPPID=null;
+const hx=n=>"0x"+BigInt(n).toString(16).toUpperCase();
+const fmtSize=n=>n>=1048576?(n/1048576).toFixed(1)+" MB":n>=1024?(n/1024).toFixed(1)+" KB":n+" B";
+async function readMem(opts={}){ if(!requirePs4())return;
+  const pid=$("memPid").value.trim(), addr=$("memAddr").value.trim();
+  let len=$("memLen").value.trim();
+  if(!/^\d+$/.test(pid)){ $("memOut").textContent="error: PID must be a number"; return; }
+  if(addr && !/^(0x[0-9a-fA-F]+|\d+)$/.test(addr)){ $("memOut").textContent="error: Address must be hex like 0x400000 (or blank)"; return; }
+  if(!/^(0x[0-9a-fA-F]+|\d+)$/.test(len) || +len<1 || +len>MAX_VIEW){ len="256"; $("memLen").value=len; }
+  const body={pid,addr,length:len,region_start:!!opts.regionStart};
+  const btn=$("memReadBtn"); if(btn.disabled)return; btn.disabled=true;
+  $("memOut").textContent="reading…";
+  try{
+    const r=await api("/api/ps4/read",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    if(r.ok){
+      $("memAddr").value=r.addr; MEMREG=r.region; MEMPID=pid;
+      if(typeof renderMemHex==="function") renderMemHex(r); else $("memOut").textContent=r.hex;
+      showRegion(BigInt(r.addr), r.length);
+    } else { $("memOut").textContent="error: "+r.error; }
+    return r;
+  }catch(e){ $("memOut").textContent="error: "+e; }
+  finally{ btn.disabled=false; } }
+function showRegion(addr, got){
+  const g=MEMREG; if(!g){ $("memRegion").classList.add("hidden"); return; }
+  const start=BigInt(g.start), size=BigInt(g.size), len=BigInt(+$("memLen").value||256);
+  const off=addr-start, page=off/len+1n, pages=(size+len-1n)/len;
+  $("memRegionInfo").textContent=g.name+"  "+g.start+"–"+g.end+"  "+fmtSize(g.size)+"  "+g.prot;
+  $("memPageInfo").textContent="bytes "+off+"–"+(off+BigInt(got))+" of "+size+(off%len?"":"  · page "+page+"/"+pages);
+  $("memRegion").classList.remove("hidden");
+}
+async function memPage(dir){
+  const g=MEMREG; if(!g)return;
+  const start=BigInt(g.start), end=BigInt(g.end), len=BigInt(+$("memLen").value||256);
+  let a=BigInt($("memAddr").value||g.start);
+  if(dir==="first") a=start;
+  else if(dir==="prev") a=a-len<start?start:a-len;
+  else if(dir==="next"){ if(a+len>=end)return; a=a+len; }
+  else if(dir==="last") a=start+((end-start-1n)/len)*len;
+  $("memAddr").value=hx(a); await readMem();
+}
+async function fullRegion(){
+  // whole region containing the address, shown in the largest page size
+  $("memLen").value=String(MAX_VIEW);
+  const r=await readMem({regionStart:true});
+  if(r&&r.ok&&r.region.size<MAX_VIEW){ $("memLen").value=String(r.region.size); showRegion(BigInt(r.addr), r.length); }
+}
+function downloadRegion(addr){
+  const g=addr?null:MEMREG, pid=addr?$("memPid").value.trim():MEMPID; addr=addr||(g&&g.start);
+  if(!pid||!addr)return;
+  const a=document.createElement("a"); a.href="/api/ps4/dump?pid="+encodeURIComponent(pid)+"&addr="+encodeURIComponent(addr);
+  a.download=""; document.body.appendChild(a); a.click(); a.remove();
+}
+async function loadMaps(){ if(!requirePs4())return;
+  const pid=$("memPid").value.trim();
+  if(!/^\d+$/.test(pid)){ $("memOut").textContent="error: enter a PID first (or click 'use PID' in Processes)"; return; }
+  $("mapCard").classList.remove("hidden"); $("mapSummary").textContent="· loading…"; $("mapRows").innerHTML="";
+  const r=await api("/api/ps4/maps?pid="+pid);
+  if(!r.ok){ $("mapSummary").textContent=""; $("mapNote").textContent="error: "+r.error; return; }
+  MAPS=r.maps; MAPPID=pid;
+  $("mapSummary").textContent="· PID "+pid+" · "+r.count+" regions · "+fmtSize(r.readable_bytes)+" readable";
+  renderMaps(); $("mapCard").scrollIntoView({behavior:"smooth",block:"start"});
+}
+function renderMaps(){
+  if(!MAPS)return;
+  const q=$("mapFilter").value.trim().toLowerCase(), all=$("mapAll").checked, LIMIT=400;
+  const rows=MAPS.filter(m=>(all||m.readable)&&(!q||m.name.toLowerCase().includes(q)||m.start.toLowerCase().includes(q)));
+  const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  $("mapRows").innerHTML=rows.slice(0,LIMIT).map(m=>"<tr><td>"+esc(m.name)+"</td><td>"+m.start+"</td><td>"+m.end
+    +"</td><td>"+fmtSize(m.size)+"</td><td>"+m.prot+"</td><td>"
+    +(m.readable?"<button class='ghost' onclick=\"viewRegion('"+m.start+"')\">View</button> "
+      +"<button class='ghost' onclick=\"downloadRegion('"+m.start+"')\">Download</button>":"")+"</td></tr>").join("");
+  $("mapNote").textContent="showing "+Math.min(rows.length,LIMIT)+" of "+rows.length+" regions"
+    +(rows.length>LIMIT?" (type in the filter to narrow down)":"")+(all?"":" · unreadable regions hidden");
+}
+async function viewRegion(start){
+  $("memPid").value=MAPPID; $("memAddr").value=start;
+  $("memPid").closest(".card").scrollIntoView({behavior:"smooth",block:"start"});
+  await fullRegion();
+}
+for(const id of ["memPid","memAddr","memLen"])
+  $(id).addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); readMem(); } });
+
+// SETTINGS
+function fillSettings(){
+  for(const t of ["ps4","ps5"]) for(const k of Object.keys(CFG[t])){
+    const el=$(t+"_"+k); if(el) el.value=Array.isArray(CFG[t][k])?CFG[t][k].join("\n"):CFG[t][k];
+  }
+}
+async function saveSettings(){
+  const payload={ps4:{},ps5:{}};
+  for(const t of ["ps4","ps5"]) for(const k of Object.keys(CFG[t])){
+    const el=$(t+"_"+k); if(el) payload[t][k]=el.value;
+  }
+  const r=await api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+  if(r.ok){ CFG=r.config; updateTargetInfo(); $("setLog").textContent="saved"; }
+  else $("setLog").textContent="error: "+r.error;
+}
+
+// init
+loadConfig().then(refreshStatus);
+</script>
+<script src="/static/extras.js?v=8"></script>
+</body>
+</html>

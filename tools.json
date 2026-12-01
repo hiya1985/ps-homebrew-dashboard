@@ -1,0 +1,44 @@
+{
+  "_note": "Edit 'url' to point at each tool's real download page, and 'path' to a local .bin/.elf for one-click quick-send (payload type only). Type: payload=send to loader, app=install pkg/store, web=open in console browser, pc=desktop tool.",
+  "ps4": [
+    {"name": "GoldHEN", "type": "payload", "desc": "Homebrew Enabler for PS4", "url": "https://github.com/GoldHEN/GoldHEN", "path": ""},
+    {"name": "PPPwn", "type": "pc", "desc": "Ethernet jailbreak exploit (runs on PC)", "url": "https://github.com/TheOfficialFloW/PPPwn", "path": ""},
+    {"name": "ItemzFlow", "type": "app", "desc": "Game library / launcher", "url": "https://github.com/LightningMods/Itemzflow", "path": ""},
+    {"name": "Homebrew Store", "type": "app", "desc": "PS4 homebrew app store", "url": "https://github.com/search?q=ps4+homebrew+store&type=repositories", "path": ""},
+    {"name": "Apollo Save Tool", "type": "app", "desc": "Save manager + cheats (on-console)", "url": "https://github.com/bucanero/apollo-ps4", "path": ""},
+    {"name": "PS4-Xplorer 2.0", "type": "app", "desc": "File manager homebrew", "url": "https://github.com/search?q=ps4+xplorer&type=repositories", "path": ""},
+    {"name": "GoldHEN Cheat Manager", "type": "app", "desc": "Manage GoldHEN cheats", "url": "https://github.com/GoldHEN/GoldHEN_Cheat_Repository", "path": ""},
+    {"name": "WebRTE", "type": "web", "desc": "Web-based runtime/debug tool", "url": "https://github.com/search?q=ps4+webrte&type=repositories", "path": ""},
+    {"name": "App2USB", "type": "app", "desc": "Move apps to USB", "url": "https://github.com/search?q=ps4+app2usb&type=repositories", "path": ""},
+    {"name": "Avatar Changer", "type": "app", "desc": "Change PSN avatar locally", "url": "https://github.com/search?q=ps4+avatar+changer&type=repositories", "path": ""},
+    {"name": "Icon Mask", "type": "app", "desc": "Custom game icons", "url": "https://github.com/search?q=ps4+icon+mask&type=repositories", "path": ""},
+    {"name": "RetroArch", "type": "app", "desc": "Multi-system emulator frontend", "url": "https://www.retroarch.com/", "path": ""},
+    {"name": "PPSSPP", "type": "app", "desc": "PSP emulator", "url": "https://www.ppsspp.org/", "path": ""}
+  ],
+  "ps5": [
+    {"name": "etaHEN", "type": "payload", "desc": "Homebrew Enabler + daemon for PS5", "url": "https://github.com/etaHEN/etaHEN", "path": ""},
+    {"name": "OnionHEN", "type": "payload", "desc": "Alternative PS5 HEN loader", "url": "https://github.com/search?q=OnionHEN&type=repositories", "path": ""},
+    {"name": "kstuff / Kstuff Light", "type": "payload", "desc": "Kernel patch payload (byepervisor-era)", "url": "https://github.com/search?q=ps5+kstuff&type=repositories", "path": ""},
+    {"name": "elfldr", "type": "payload", "desc": "ELF loader for PS5 payloads", "url": "https://github.com/ps5-payload-dev/elfldr", "path": ""},
+    {"name": "PS5 Payload Manager", "type": "app", "desc": "Manage/launch PS5 payloads", "url": "https://github.com/search?q=ps5+payload+manager&type=repositories", "path": ""},
+    {"name": "ItemzFlow", "type": "app", "desc": "Game library / launcher (PS5)", "url": "https://github.com/LightningMods/Itemzflow", "path": ""},
+    {"name": "ShadowMountPlus", "type": "app", "desc": "Mount/launch game backups", "url": "https://github.com/search?q=ShadowMountPlus&type=repositories", "path": ""},
+    {"name": "Prospero Store", "type": "app", "desc": "PS5 homebrew app store", "url": "https://github.com/search?q=prospero+store+ps5&type=repositories", "path": ""},
+    {"name": "RecompStore", "type": "app", "desc": "Homebrew package store", "url": "https://github.com/search?q=ps5+recompstore&type=repositories", "path": ""},
+    {"name": "FTPS5 / ftpsrv", "type": "payload", "desc": "FTP server payload for PS5", "url": "https://github.com/ps5-payload-dev/ftpsrv", "path": ""},
+    {"name": "PS5 Web File Manager", "type": "web", "desc": "Browser-based file manager", "url": "https://github.com/search?q=ps5+web+file+manager&type=repositories", "path": ""},
+    {"name": "NanoDNS", "type": "pc", "desc": "DNS helper for exploit hosting", "url": "https://github.com/search?q=ps5+nanodns&type=repositories", "path": ""},
+    {"name": "PS5Save", "type": "app", "desc": "Save data tool for PS5", "url": "https://github.com/search?q=ps5save&type=repositories", "path": ""},
+    {"name": "Garlic Save Manager", "type": "app", "desc": "PS5 save manager", "url": "https://github.com/search?q=garlic+save+manager&type=repositories", "path": ""},
+    {"name": "CheatRunner", "type": "app", "desc": "Run cheats on PS5", "url": "https://github.com/search?q=ps5+cheatrunner&type=repositories", "path": ""},
+    {"name": "PrefBar", "type": "app", "desc": "Settings/preferences helper", "url": "https://github.com/search?q=ps5+prefbar&type=repositories", "path": ""},
+    {"name": "RetroArch", "type": "app", "desc": "Multi-system emulator frontend", "url": "https://www.retroarch.com/", "path": ""},
+    {"name": "Playden", "type": "app", "desc": "Media/game launcher", "url": "https://github.com/search?q=ps5+playden&type=repositories", "path": ""}
+  ],
+  "pc": [
+    {"name": "Fake Package Tools (orbis-pub-gen / genp4)", "type": "pc", "desc": "Create fake PKGs for sideloading", "url": "https://github.com/search?q=orbis-pub-gen&type=repositories", "path": ""},
+    {"name": "PS4 PKG Tool", "type": "pc", "desc": "Inspect / repackage PS4 PKGs", "url": "https://github.com/search?q=ps4+pkg+tool&type=repositories", "path": ""},
+    {"name": "Netcat GUI", "type": "pc", "desc": "Send payloads over TCP (GUI netcat)", "url": "https://github.com/search?q=netcat+gui+payload+sender&type=repositories", "path": ""},
+    {"name": "FileZilla", "type": "pc", "desc": "FTP client for the console", "url": "https://filezilla-project.org/", "path": ""}
+  ]
+}
