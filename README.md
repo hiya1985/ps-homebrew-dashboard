@@ -18,7 +18,10 @@ For offline use only; don't use the memory editor in online games.
 | FTP file manager (browse, upload, download, delete, mkdir, filter, recursive search) | ✅ | ✅ | `ftplib` |
 | Installed games & apps (title, version, update, size, icon) | ✅ | — | FTP, reads `app.pkg` headers |
 | Save backup / restore (zip on this PC, automatic backup before restore) | ✅ | — | FTP |
+| Automatic save backups of chosen games when the PS4 turns on (keeps the newest N) | ✅ | — | ping + FTP |
+| Captures: screenshots and videos per game, full-size viewer, download | ✅ | — | FTP |
 | Package browser + upload to `/data/pkg` (firmware check, progress, cancel) | ✅ | ✅ | FTP |
+| Install packages straight from this PC (with Remote Package Installer on the PS4) | ✅ | — | RPI, port 12800 |
 | Tools page: where to get common homebrew (`tools.json`), add payloads to favourites, add your own | ✅ | ✅ | links |
 | Storage overview | ✅ | — | FTP |
 | Activity log | ✅ | ✅ | `data/activity.json` |
@@ -26,6 +29,9 @@ For offline use only; don't use the memory editor in online games.
 | Memory hex view, memory map, region paging and download | ✅ | — | PS4Debug |
 | Memory search (int, float, text, bytes; first scan + narrow down) | ✅ | — | PS4Debug + numpy |
 | Memory editor: write values, saved addresses, freeze, undo, write history | ✅ | — | PS4Debug |
+| Pointer scan: paths to a value that survive a game restart, Re-find | ✅ | — | PS4Debug + numpy |
+| Cheat files: GoldHEN `.json` / `.shn` on/off, PS4 Cheater `.cht` import | ✅ | — | PS4Debug |
+| Phone access (opt-in): use it from a phone on your home network after pairing | ✅ | ✅ | pairing code |
 
 \* auto-send is PS4 only.
 
@@ -42,9 +48,12 @@ For offline use only; don't use the memory editor in online games.
 
 ## Run
 
-Needs Python 3.10+.
+**Windows, easiest:** download `PS-Homebrew-Dashboard-<version>.exe` from
+[Releases](https://github.com/hiya1985/ps-homebrew-dashboard/releases/latest), put it in its own
+folder and double-click it. No Python needed. It keeps `config.json` and `data/` next to
+the .exe. Windows SmartScreen may warn about an unsigned app: *More info → Run anyway*.
 
-**Windows:** double-click `start.bat`. The first time, it installs the
+**Windows with Python 3.10+:** double-click `start.bat`. The first time, it installs the
 requirements. Then it starts the dashboard and opens it in your browser. Keep its
 window open while you use the dashboard; close the window to stop it.
 
@@ -71,7 +80,25 @@ Also in Settings: your console **firmware** (used to check whether a package wil
 run) and the **package folders** on this PC to list `.pkg` files from.
 
 Everything the dashboard stores (save backups, payload favourites, saved
-addresses, activity log, icon cache) lives in the `data/` folder next to `app.py`.
+addresses, activity log, icon cache) lives in the `data/` folder next to `app.py`
+(or next to the .exe).
+
+## Phone access
+
+Off by default. Turn it on in **Settings → Phone access** and restart the dashboard;
+then open the address it shows on your phone and type the pairing code shown on the PC.
+Each device pairs once and can be removed again. Only devices on your home network
+(private addresses) are accepted, and traffic there is plain HTTP, so use it at home.
+
+## Pointer scan and cheat files
+
+- **Pointer scan** (PS4Debug page): find the value with Memory search, build the pointer
+  map (reads the game's memory once), find paths to the address, restart the game, find
+  the value again, and keep only the paths that still lead to it. Save one and use
+  **↻ Re-find** after the next restart.
+- **Cheat files**: import a GoldHEN `.json`/`.shn` for the game you're running and turn
+  cheats on or off. Every patch asks before changing game code and can be undone.
+  PS4 Cheater `.cht` entries go to Saved addresses.
 
 ## PS4Debug notes
 
@@ -104,6 +131,27 @@ git push origin v1.1.0
 ```
 
 ## Changelog
+
+### Unreleased (v1.3.0)
+- **Windows .exe:** every release now includes `PS-Homebrew-Dashboard-<version>.exe`,
+  so no Python is needed. It's built and smoke-tested by GitHub Actions.
+- **Automated tests:** a test suite runs on Windows and Linux for every push, and before
+  every release.
+- **Captures page:** screenshots and videos per game, with a full-size viewer and download.
+- **Automatic save backups:** tick games, and their saves are backed up when the PS4
+  turns on, keeping the newest copies.
+- **Pointer scan:** finds paths to a value that survive a game restart, then Re-find
+  them in Saved addresses.
+- **Cheat files:** GoldHEN `.json`/`.shn` cheats can be turned on and off with the editor's
+  safety checks and undo. PS4 Cheater `.cht` files import into Saved addresses.
+- **Remote package install:** installs a `.pkg` straight from this PC with Remote Package
+  Installer.
+- **Phone access (opt-in):** pair a phone with a code to use the dashboard on your home
+  network.
+- **Safety:**
+  - Freezing a value now requires that it was just written through the checked write.
+  - Starting the dashboard twice no longer runs two copies on the same port.
+  - `ps4debug` is pinned below 1.0, whose API differs.
 
 ### [v1.2.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.2.0) (2026-12-01)
 - **First-run setup:** on a fresh install the dashboard asks which console you have,
