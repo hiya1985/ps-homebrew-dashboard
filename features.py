@@ -44,7 +44,7 @@ DATA = None                    # <app>/data
 def init(app, ctx):
     global DATA
     for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
-              "save_config", "parse_ls_line", "probe_port", "send_payload_blob",
+              "save_config", "parse_ls_line", "probe_port", "probe_ftp", "send_payload_blob",
               "map_name", "prot_str", "find_region", "run_async", "APP_DIR", "HOME_DIR",
               "VERSION", "REPO", "atomic_write_json", "read_json", "CONFIG_LOCK"):
         setattr(C, k, ctx[k])
@@ -705,14 +705,15 @@ def _resolve_backup(rel):
     return p
 
 
-def do_backup(ftp, gid, uid, user="", title="", note="", auto=False):
+def do_backup(ftp, gid, uid, user="", title="", note="", auto=False, tag=None):
     base = f"/user/home/{uid}"
     files = [("savedata/" + r, s) for r, s in _ftp_tree(ftp, f"{base}/savedata/{gid}")]
     files += [("savedata_meta/" + r, s) for r, s in _ftp_tree(ftp, f"{base}/savedata_meta/user/{gid}")]
     if not files:
         raise ValueError(f"no save files for {gid} under user {user or uid}")
     ts = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
-    path = _backup_dir(gid, uid) / f"{gid}_{ts}{'_auto' if auto else ''}.zip"
+    suffix = f"_{tag}" if tag else ("_auto" if auto else "")
+    path = _backup_dir(gid, uid) / f"{gid}_{ts}{suffix}.zip"
     remote = {"savedata": f"{base}/savedata/{gid}", "savedata_meta": f"{base}/savedata_meta/user/{gid}"}
     # write to a temp name and rename only when complete: a backup cut short by an
     # FTP drop must never look like a real backup (restoring it would delete saves)
@@ -1345,6 +1346,10 @@ class Watcher:
         return {"enabled": self.enabled(), "console_up": self.up, "since": self.since,
                 "last": self.last, "busy": self.busy}
 
+    def active(self):
+        """Watch the console when auto-send or automatic save backups are on."""
+        return self.enabled() or bool(AUTOBACKUP.games())
+
     def start(self):
         if self._thread is None:
             self._thread = threading.Thread(target=self.run, name="payload-watcher", daemon=True)
@@ -1353,7 +1358,7 @@ class Watcher:
     def run(self):
         while True:
             try:
-                if self.enabled():
+                if self.active():
                     self.tick()
                 else:
                     self.up = None
@@ -1393,7 +1398,7 @@ class Watcher:
         try:
             time.sleep(self.BOOT_DELAY)
             c = C.tgt_cfg("ps4")
-            for item in [i for i in read_favs() if i.get("auto")]:
+            for item in [i for i in read_favs() if i.get("auto")] if self.enabled() else []:
                 port = int(item.get("skip_port") or 0)
                 if port and C.probe_port(c["ip"], port):
                     self.last = f"{item['name']}: already running (port {port} open), skipped"
@@ -1402,9 +1407,140 @@ class Watcher:
                 self.last = (f"auto-sent {item['name']}" if res["ok"]
                              else f"auto-send of {item['name']} failed: {res['error']}")
                 time.sleep(3)
+            if AUTOBACKUP.games():
+                AUTOBACKUP.run("console started")
         finally:
             self.busy = False
             self._fire_lock.release()
+
+
+class AutoBackup:
+    """Backs up the saves of chosen games when the PS4 comes online (and on
+    demand), keeping the newest `keep` copies per game and user. Scheduled
+    backups are named *_sched.zip, so trimming never touches manual backups
+    or the safety copies made before a restore."""
+    FTP_WAIT = 180          # seconds to wait for GoldHEN's FTP after the console boots
+
+    def __init__(self):
+        self.lock = threading.Lock()          # one run at a time
+        self.status = {"running": False, "last_run": "", "last_result": "", "results": []}
+
+    def _path(self):
+        return DATA / "autobackup.json"
+
+    def settings(self):
+        d = C.read_json(self._path(), {}, expect=dict)
+        games = [g for g in d.get("games", []) if isinstance(g, str) and SAFE_ID.match(g)]
+        try:
+            keep = max(1, min(int(d.get("keep", 5)), 50))
+        except (TypeError, ValueError):
+            keep = 5
+        return {"games": sorted(set(games)), "keep": keep}
+
+    def games(self):
+        try:
+            return self.settings()["games"]
+        except Exception:
+            return []
+
+    def save(self, games, keep):
+        C.atomic_write_json(self._path(), {"games": games, "keep": keep})
+
+    def run(self, reason="manual"):
+        if not self.lock.acquire(blocking=False):
+            return False                      # already running
+        try:
+            self.status.update(running=True, results=[], last_result="starting…")
+            s = self.settings()
+            c = C.tgt_cfg("ps4")
+            deadline = time.time() + (self.FTP_WAIT if reason != "manual" else 0)
+            while not C.probe_ftp(c["ip"], int(c["ftp_port"])):
+                if time.time() >= deadline:
+                    raise RuntimeError("FTP isn't answering (is GoldHEN's FTP on?)")
+                time.sleep(5)
+            _c, ftp = open_ftp("ps4")
+            done = failed = 0
+            try:
+                users = _usernames(ftp)
+                for gid in s["games"]:
+                    for uid, name in users.items():
+                        if ftp_ls_safe(ftp, f"/user/home/{uid}/savedata/{gid}") is None:
+                            continue                  # this user has no saves for it
+                        try:
+                            note = ("automatic, PS4 turned on" if reason == "console started"
+                                    else "automatic backup set, run by hand")
+                            path, files = do_backup(ftp, gid, uid, user=name, tag="sched",
+                                                    note=note, auto=True)
+                            removed = self._trim(gid, uid, s["keep"])
+                            done += 1
+                            self.status["results"].append({"id": gid, "user": name, "ok": True,
+                                                           "files": len(files), "trimmed": removed})
+                        except ValueError:
+                            continue                  # empty save folder
+                        except ftplib.all_errors as e:
+                            failed += 1
+                            self.status["results"].append({"id": gid, "user": name, "ok": False, "error": str(e)})
+            finally:
+                ftp_quit(ftp)
+            msg = f"{done} backup{'s' if done != 1 else ''} made" + (f", {failed} failed" if failed else "")
+            log_event("save", f"automatic save backup ({reason}): {msg}", ok=not failed)
+            self.status["last_result"] = msg
+        except Exception as e:
+            self.status["last_result"] = f"failed: {e}"
+            log_event("save", f"automatic save backup ({reason}) failed: {e}", ok=False)
+        finally:
+            self.status.update(running=False, last_run=datetime.now().isoformat(timespec="seconds"))
+            self.lock.release()
+        return True
+
+    @staticmethod
+    def _trim(gid, uid, keep):
+        olds = sorted(_backup_dir(gid, uid).glob(f"{gid}_*_sched.zip"))
+        removed = 0
+        for p in olds[:-keep]:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+        return removed
+
+
+AUTOBACKUP = AutoBackup()
+
+
+@bp.get("/api/autobackup")
+def api_autobackup():
+    return jsonify({"ok": True, **AUTOBACKUP.settings(), "status": AUTOBACKUP.status,
+                    "watching": WATCH.active(), "console_up": WATCH.up})
+
+
+@bp.post("/api/autobackup")
+def api_autobackup_set():
+    data = request.get_json(force=True, silent=True) or {}
+    cur = AUTOBACKUP.settings()
+    games = data.get("games", cur["games"])
+    if not isinstance(games, list) or not all(isinstance(g, str) and SAFE_ID.match(g) for g in games):
+        return err("games must be a list of title IDs")
+    try:
+        keep = int(data.get("keep", cur["keep"]))
+    except (TypeError, ValueError):
+        return err("keep must be a number")
+    if not 1 <= keep <= 50:
+        return err("keep 1 to 50 backups")
+    AUTOBACKUP.save(sorted(set(games)), keep)
+    WATCH.start()
+    return jsonify({"ok": True, **AUTOBACKUP.settings()})
+
+
+@bp.post("/api/autobackup/run")
+def api_autobackup_run():
+    if AUTOBACKUP.status["running"]:
+        return err("a backup run is already going", 409)
+    if not AUTOBACKUP.games():
+        return err("pick at least one game first")
+    threading.Thread(target=AUTOBACKUP.run, args=("manual",), daemon=True).start()
+    return jsonify({"ok": True})
 
 
 WATCH = Watcher()
@@ -1417,7 +1553,7 @@ def api_payloads_watch():
         cfg = C.load_config()
         cfg["ps4"]["auto_send"] = bool(data.get("enabled"))
         C.save_config(cfg)
-    if not cfg["ps4"]["auto_send"]:
+    if not WATCH.active():
         WATCH.up = None
         WATCH.last = ""
     return jsonify({"ok": True, "watch": WATCH.state()})

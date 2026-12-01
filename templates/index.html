@@ -83,6 +83,8 @@
   #mapRows td{font-family:var(--mono);font-size:12px;padding:5px 8px;white-space:nowrap}
   .fname .where{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:2px}
   .searchrow input[type=search]{min-width:260px}
+  .abgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 14px}
+  .abg{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--txt);min-width:0}
   .capgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
   .cap{background:var(--panel2);border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer}
   .cap img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:var(--imgbg)}
@@ -466,6 +468,17 @@
       <div class="card">
         <h2>All save backups <span class="muted">stored in the dashboard's data\backups folder</span></h2>
         <table><thead><tr><th>Date</th><th>Game</th><th>User</th><th>Size</th><th>Note</th><th></th></tr></thead><tbody id="allBackups"></tbody></table>
+      </div>
+      <div class="card">
+        <h2>Automatic save backups <span class="muted" id="abState"></span></h2>
+        <p class="muted" style="margin-top:-6px">Ticked games are backed up for every user each time the PS4 turns on (while the dashboard is running), keeping the newest copies. Your own backups are never removed.</p>
+        <div class="abgrid" id="abGames"></div>
+        <div class="row" style="margin-top:10px">
+          <label style="min-width:0">Keep</label><input type="text" id="abKeep" style="min-width:0;width:60px"><span class="muted">backups per game and user</span>
+          <button class="act" onclick="saveAutoBackup()">Save</button>
+          <button class="ghost" id="abRunBtn" onclick="runAutoBackup()" style="padding:8px 14px;border-radius:8px;cursor:pointer">Back up ticked games now</button>
+        </div>
+        <div class="log" id="abLog"></div>
       </div>
     </section>
 
@@ -938,6 +951,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=18"></script>
+<script src="/static/extras.js?v=19"></script>
 </body>
 </html>

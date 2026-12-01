@@ -301,3 +301,35 @@ def test_inline_only_for_media(client, base, monkeypatch):
     r = client.get("/api/ftp/download?target=ps4&inline=1&path=/x/shot.jpg", base_url=base)
     assert r.headers["Content-Disposition"].startswith("inline") and r.mimetype == "image/jpeg"
     assert "sandbox" in r.headers["Content-Security-Policy"]
+
+
+# ---------------------------------------------------------------- automatic save backups
+def test_autobackup_trim_keeps_newest_and_manual():
+    d = F._backup_dir("TEST00003", "10000001")
+    for name in ("TEST00003_20260101-000001-aaaa_sched.zip", "TEST00003_20260101-000002-bbbb_sched.zip",
+                 "TEST00003_20260101-000003-cccc_sched.zip", "TEST00003_20260101-000000-dddd.zip",
+                 "TEST00003_20260101-000000-eeee_auto.zip"):
+        (d / name).write_bytes(b"x")
+    assert F.AutoBackup._trim("TEST00003", "10000001", 2) == 1
+    left = sorted(p.name for p in d.iterdir())
+    assert "TEST00003_20260101-000001-aaaa_sched.zip" not in left                       # oldest scheduled gone
+    assert "TEST00003_20260101-000000-dddd.zip" in left and "TEST00003_20260101-000000-eeee_auto.zip" in left
+
+
+def test_autobackup_settings_validation(client, base):
+    assert not client.post("/api/autobackup", base_url=base, json={"games": ["../x"]}).get_json()["ok"]
+    assert not client.post("/api/autobackup", base_url=base, json={"games": [], "keep": 0}).get_json()["ok"]
+    r = client.post("/api/autobackup", base_url=base, json={"games": ["CUSA00001", "CUSA00001"], "keep": 3}).get_json()
+    assert r["ok"] and r["games"] == ["CUSA00001"] and r["keep"] == 3
+    client.post("/api/autobackup", base_url=base, json={"games": []})
+
+
+def test_console_start_runs_autobackup(monkeypatch):
+    ran = []
+    monkeypatch.setattr(F.AUTOBACKUP, "games", lambda: ["CUSA00001"])
+    monkeypatch.setattr(F.AUTOBACKUP, "run", lambda reason="manual": ran.append(reason))
+    monkeypatch.setattr(F.Watcher, "BOOT_DELAY", 0)
+    w = F.Watcher()
+    monkeypatch.setattr(w, "enabled", lambda: False)                  # auto-send off: only backups
+    w.fire()
+    assert ran == ["console started"] and w.active()

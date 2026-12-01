@@ -23,7 +23,7 @@ async function streamJSON(url, opts, onMsg){
 
 // ============================================================ GAMES & SAVES
 let GAMES = [], SAVES_GAME = null;
-window.view_games = () => { if(!GAMES.length) loadGames(); else { if(!$("gamesGrid").querySelector(".game")) renderGames(); }
+window.view_games = () => { if(!GAMES.length) loadGames().then(loadAutoBackup); else { if(!$("gamesGrid").querySelector(".game")) renderGames(); loadAutoBackup(); }
   loadAllBackups(); };
 async function fetchGamesQuiet(){   // used by other views; keeps the Games summary in sync
   const g = await api("/api/games?target="+TARGET);
@@ -359,6 +359,43 @@ window.onConfig = () => {
   if(!CFG.app.setup_done) openSetup();
 };
 if(CFG) window.onConfig();   // config arrived before this script finished loading
+
+// ============================================================ AUTOMATIC SAVE BACKUPS
+let AB = null, AB_TIMER = null;
+async function loadAutoBackup(){
+  const r = await api("/api/autobackup"); if(!r.ok){ $("abLog").textContent = "error: "+r.error; return; }
+  AB = r; const ticked = new Set(r.games);
+  // games that have saves, plus any ticked game that isn't installed right now
+  const withSaves = GAMES.filter(g => g.saves && g.saves.length).map(g => g.id);
+  const ids = [...new Set([...withSaves, ...r.games])];
+  $("abGames").innerHTML = ids.map(id => `<label class="abg"><input type="checkbox" value="${H(id)}" ${ticked.has(id) ? "checked" : ""}> ${H(gameTitle(id))} <span class="muted">${H(id)}</span></label>`).join("")
+    || "<div class='muted'>No games with saves yet.</div>";
+  $("abKeep").value = r.keep;
+  showAutoBackup(r);
+}
+function showAutoBackup(r){
+  const s = r.status;
+  $("abState").textContent = r.games.length ? `· ${r.games.length} game${r.games.length==1?"":"s"} · ${r.watching ? (r.console_up ? "PS4 online" : "waiting for the PS4") : ""}` : "· off";
+  $("abRunBtn").disabled = s.running;
+  $("abLog").textContent = s.running ? "backing up… " + (s.results || []).map(x => `${x.id}/${x.user} ${x.ok ? "✓" : "✗ " + x.error}`).join(", ")
+    : s.last_run ? `last run ${when(s.last_run)}: ${s.last_result}` + ((s.results || []).filter(x => !x.ok).map(x => `\n${x.id} (${x.user}): ${x.error}`).join(""))
+    : "no automatic backup yet";
+  clearTimeout(AB_TIMER);
+  if(s.running) AB_TIMER = setTimeout(async () => { const r2 = await api("/api/autobackup"); if(r2.ok){ AB = r2; showAutoBackup(r2); if(!r2.status.running) loadAllBackups(); } }, 1500);
+}
+async function saveAutoBackup(){
+  const games = [...document.querySelectorAll("#abGames input:checked")].map(i => i.value);
+  const r = await postJSON("/api/autobackup", {games, keep: $("abKeep").value});
+  if(!r.ok){ $("abLog").textContent = "error: "+r.error; return; }
+  $("abLog").textContent = games.length ? `saved: ${games.length} game${games.length==1?"":"s"}, keeping ${r.keep} backups each` : "automatic backups are off";
+  loadAutoBackup();
+}
+async function runAutoBackup(){
+  await saveAutoBackup();
+  const r = await postJSON("/api/autobackup/run", {});
+  if(!r.ok){ $("abLog").textContent = "error: "+r.error; return; }
+  loadAutoBackup();
+}
 
 // ============================================================ CAPTURES
 let CAPS = [], CAP_SHOW = 60, CAPS_TARGET = null;
