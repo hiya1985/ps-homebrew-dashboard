@@ -187,7 +187,7 @@ async function deleteRemotePkg(p){
 }
 
 // ============================================================ PAYLOAD FAVOURITES
-window.view_payload = () => loadFavs();
+window.view_payload = () => { $("payloadPort").value = CFG[TARGET].payload_port; loadFavs(); };
 async function loadFavs(){
   const r = await api("/api/payloads"); if(!r.ok) return;
   $("favRows").innerHTML = r.items.map(f => `<tr><td>${H(f.name)}</td><td>${SZ(f.size)}</td>
@@ -221,7 +221,7 @@ async function delFav(id){ if(!confirm("Remove this payload from favourites?")) 
 async function sendFav(id, btn){
   btn.disabled = true; $("payloadLog").textContent = "waiting for the loader and sending…";
   try{
-    const r = await postJSON("/api/payloads/send", {id, wait:true, wait_timeout:60});
+    const r = await postJSON("/api/payloads/send", {id, target:TARGET, wait:true, wait_timeout:60});
     $("payloadLog").textContent = r.ok ? `sent ${r.name} (${r.sent} bytes, ${r.attempts} attempt${r.attempts==1?"":"s"})` : "error: "+r.error;
   }finally{ btn.disabled = false; }
 }
@@ -346,7 +346,7 @@ async function setupFinish(save){
   }
   const r = await postJSON("/api/config", body);
   if(!r.ok){ log.textContent = "error: " + r.error; return; }
-  CFG = r.config; updateTargetInfo();
+  CFG = r.config; updateTargetInfo(); $("payloadPort").value = CFG[TARGET].payload_port;
   if(save && TARGET !== SU_TARGET) document.querySelector(`#targetSeg button[data-t=${SU_TARGET}]`).click();
   $("setup").classList.add("hidden"); log.classList.add("hidden");
   refreshStatus(); if(!$("view-settings").classList.contains("hidden")) fillSettings();
@@ -516,6 +516,7 @@ const scanBusy = on => { $("scanFirstBtn").disabled = on; $("scanNextBtn").disab
 const _usePid = window.usePid;
 window.usePid = pid => { _usePid(pid); $("scanPid").value = pid; };
 async function runScan(url, body, label){
+  if(SCAN_CTRL) return;                       // one scan at a time
   const ctrl = new AbortController(); SCAN_CTRL = ctrl; scanBusy(true); $("scanBar").style.width = "0%";
   $("scanStatus").textContent = label;
   try{
@@ -536,6 +537,7 @@ async function runScan(url, body, label){
   finally{ SCAN_CTRL = null; scanBusy(false); }
 }
 function scanFirst(){
+  if(SCAN_CTRL) return;
   const pid = $("scanPid").value.trim() || $("memPid").value.trim();
   if(!/^\d+$/.test(pid)){ $("scanStatus").textContent = "enter a PID (Process list → use PID)"; return; }
   if(!$("scanValue").value.trim()){ $("scanValue").focus(); return; }
@@ -573,7 +575,9 @@ function viewAddr(a){
   $("memAddr").value = "0x" + start.toString(16).toUpperCase();
   $("memPid").closest(".card").scrollIntoView({behavior:"smooth", block:"start"}); readMem();
 }
-$("scanValue").addEventListener("keydown", e => { if(e.key === "Enter"){ SCAN ? scanNext() : scanFirst(); } });
+$("scanValue").addEventListener("keydown", e => {
+  if(e.key === "Enter" && !SCAN_CTRL){ SCAN ? scanNext() : scanFirst(); }   // ignore Enter while a scan runs
+});
 
 // ============================================================ MEMORY EDITOR
 // Write with the server's safety checks; asks before touching system processes or code.

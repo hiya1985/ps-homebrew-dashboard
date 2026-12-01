@@ -901,13 +901,13 @@ async function saveSettings(){
   }
   payload.app={theme:$("app_theme").value, check_updates:$("app_check_updates").checked};
   const r=await api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-  if(r.ok){ CFG=r.config; updateTargetInfo(); applyTheme(); checkUpdate(); $("setLog").textContent="saved"; }
+  if(r.ok){ CFG=r.config; updateTargetInfo(); $("payloadPort").value=CFG[TARGET].payload_port; applyTheme(); checkUpdate(); $("setLog").textContent="saved"; }
   else $("setLog").textContent="error: "+r.error;
 }
 
 // init
 loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); });
 </script>
-<script src="/static/extras.js?v=15"></script>
+<script src="/static/extras.js?v=16"></script>
 </body>
 </html>

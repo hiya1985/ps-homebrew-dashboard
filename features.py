@@ -390,23 +390,42 @@ def api_games():
         ftp_quit(ftp)
 
 
+# The games grid asks for every icon at once; GoldHEN's FTP has only a few
+# connection slots, so fetch uncached icons one at a time.
+_icon_lock = threading.Semaphore(1)
+
+
 @bp.get("/api/games/icon")
 def api_game_icon():
     gid = request.args.get("id", "")
     if not re.fullmatch(r"[A-Z0-9]{9}", gid):
         return err("bad id")
     p = DATA / "cache" / "icons" / f"{gid}.png"
-    if not p.exists() or request.args.get("refresh"):
-        try:
-            _c, ftp = open_ftp(request.args.get("target", "ps4"))
-        except Exception as e:
-            return err(e, 502)
-        try:
-            p.write_bytes(ftp_read_all(ftp, f"/user/appmeta/{gid}/icon0.png"))
-        except ftplib.all_errors:
-            return err("no icon", 404)
-        finally:
-            ftp_quit(ftp)
+    none = p.with_suffix(".none")          # remembered "this title has no icon"
+    refresh = bool(request.args.get("refresh"))
+    if refresh:
+        none.unlink(missing_ok=True)
+    if not refresh and none.exists():
+        return err("no icon", 404)
+    if not p.exists() or refresh:
+        with _icon_lock:
+            if refresh or not p.exists():      # another request may have fetched it meanwhile
+                try:
+                    _c, ftp = open_ftp(request.args.get("target", "ps4"))
+                except Exception as e:
+                    return err(e, 502)
+                try:
+                    blob = ftp_read_all(ftp, f"/user/appmeta/{gid}/icon0.png")
+                    tmp = p.with_suffix(".tmp")
+                    tmp.write_bytes(blob)
+                    tmp.replace(p)
+                except ftplib.error_perm:          # 550: the title really has no icon
+                    none.touch()
+                    return err("no icon", 404)
+                except ftplib.all_errors as e:     # busy/timeout: try again next time
+                    return err(f"icon not loaded: {e}", 502)
+                finally:
+                    ftp_quit(ftp)
     return send_file(p, mimetype="image/png", max_age=86400)
 
 
@@ -617,13 +636,20 @@ def _usernames(ftp):
 
 
 def _ftp_tree(ftp, root):
-    """[(relpath, size)] for every file under root."""
+    """[(relpath, size)] for every file under root. A root that doesn't exist
+    (550) is empty; any other failure raises, because backups and restores
+    use this list: silently skipping a folder would drop those save files."""
     out = []
     stack = [""]
     while stack:
         rel = stack.pop()
-        ents = ftp_ls_safe(ftp, root + ("/" + rel if rel else ""))
-        for e in ents or []:
+        try:
+            ents = ftp_ls(ftp, root + ("/" + rel if rel else ""))
+        except ftplib.error_perm:
+            if rel:
+                raise                      # a subfolder we just saw can't be listed
+            return []                      # no such folder: nothing saved yet
+        for e in ents:
             r = f"{rel}/{e['name']}" if rel else e["name"]
             if e["type"] == "dir":
                 stack.append(r)
@@ -1242,8 +1268,8 @@ def api_payloads_delete():
     return jsonify({"ok": True})
 
 
-def send_favourite(item, wait=True, wait_timeout=60, reason="manual"):
-    c = C.tgt_cfg("ps4")
+def send_favourite(item, wait=True, wait_timeout=60, reason="manual", target="ps4"):
+    c = C.tgt_cfg(target)               # the console selected in the page (auto-send: PS4)
     try:
         blob = (DATA / "payloads" / item["file"]).read_bytes()
     except OSError:
@@ -1262,8 +1288,11 @@ def api_payloads_send():
     item = next((i for i in read_favs() if i["id"] == data.get("id")), None)
     if not item:
         return err("not found", 404)
+    target = data.get("target", "ps4")
+    if target not in ("ps4", "ps5"):
+        return err("unknown target")
     res = send_favourite(item, wait=bool(data.get("wait", True)),
-                         wait_timeout=min(int(data.get("wait_timeout") or 60), 300))
+                         wait_timeout=min(int(data.get("wait_timeout") or 60), 300), target=target)
     if not res["ok"]:
         return err(res["error"], 502)
     return jsonify({"ok": True, **res, "name": item["name"]})
