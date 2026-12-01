@@ -17,6 +17,7 @@ For offline use only; don't use the memory editor in online games.
 | Installed games & apps (title, version, update, size, icon) | ✅ | — | FTP, reads `app.pkg` headers |
 | Save backup / restore (zip on this PC, automatic backup before restore) | ✅ | — | FTP |
 | Package browser + upload to `/data/pkg` (firmware check, progress, cancel) | ✅ | ✅ | FTP |
+| Tools page: where to get common homebrew (`tools.json`), add payloads to favourites, add your own | ✅ | ✅ | links |
 | Storage overview | ✅ | — | FTP |
 | Activity log | ✅ | ✅ | `data/activity.json` |
 | Process list, kernel base, notifications, reboot | ✅ | — | PS4Debug |

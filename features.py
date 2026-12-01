@@ -844,6 +844,76 @@ def api_payloads():
     return jsonify({"ok": True, "items": read_favs(), "watch": WATCH.state()})
 
 
+# =============================================================================
+# tools directory: tools.json (shipped list) + data/tools_custom.json (yours)
+# =============================================================================
+TOOL_TYPES = ("payload", "app", "web", "pc")
+_tools_lock = threading.Lock()
+
+
+def _clean_tool(t):
+    url = str(t.get("url", "")).strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = ""                         # only plain web links are ever rendered
+    typ = str(t.get("type", "")).strip().lower()
+    return {"name": str(t.get("name", "")).strip()[:80], "type": typ if typ in TOOL_TYPES else "pc",
+            "desc": str(t.get("desc", "")).strip()[:200], "url": url}
+
+
+def _read_custom_tools():
+    try:
+        d = json.loads((DATA / "tools_custom.json").read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+@bp.get("/api/tools")
+def api_tools():
+    target = request.args.get("target", "ps4")
+    if target not in ("ps4", "ps5"):
+        return err("unknown target")
+    try:
+        shipped = json.loads((Path(C.APP_DIR) / "tools.json").read_text(encoding="utf-8")).get(target, [])
+    except Exception as e:
+        return err(f"tools.json could not be read: {e}", 500)
+    out = [{**_clean_tool(t), "custom": False} for t in shipped if t.get("name")]
+    for t in _read_custom_tools().get(target, []):
+        out.append({**_clean_tool(t), "custom": True, "id": t.get("id", "")})
+    return jsonify({"ok": True, "target": target, "tools": out})
+
+
+@bp.post("/api/tools/add")
+def api_tools_add():
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target", "ps4")
+    if target not in ("ps4", "ps5"):
+        return err("unknown target")
+    t = _clean_tool(data)
+    if not t["name"]:
+        return err("give the tool a name")
+    if str(data.get("url", "")).strip() and not t["url"]:
+        return err("the link must start with http:// or https://")
+    t["id"] = uuid.uuid4().hex[:10]
+    with _tools_lock:
+        d = _read_custom_tools()
+        d.setdefault(target, []).append(t)
+        (DATA / "tools_custom.json").write_text(json.dumps(d, indent=1), encoding="utf-8")
+    return jsonify({"ok": True, "tool": t})
+
+
+@bp.post("/api/tools/delete")
+def api_tools_delete():
+    data = request.get_json(force=True, silent=True) or {}
+    tid = str(data.get("id", ""))
+    with _tools_lock:
+        d = _read_custom_tools()
+        for tgt in list(d):
+            d[tgt] = [t for t in d[tgt] if t.get("id") != tid]
+        (DATA / "tools_custom.json").write_text(json.dumps(d, indent=1), encoding="utf-8")
+    return jsonify({"ok": True})
+
+
 @bp.post("/api/payloads/add")
 def api_payloads_add():
     f = request.files.get("file")

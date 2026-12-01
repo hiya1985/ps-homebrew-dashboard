@@ -226,6 +226,49 @@ async function sendFav(id, btn){
 }
 setInterval(() => { if(!$("view-payload").classList.contains("hidden")) api("/api/payloads").then(r => r.ok && showWatch(r.watch)); }, 5000);
 
+// ============================================================ TOOLS
+let TOOLS = [], TOOLS_TARGET = null, TOOL_PICK = null;
+const TOOL_LABEL = {payload:"payload", app:"app (.pkg)", web:"web tool", pc:"PC tool"};
+window.view_tools = () => loadTools();
+async function loadTools(){
+  const r = await api("/api/tools?target="+TARGET);
+  if(!r.ok){ $("toolRows").innerHTML = "<tr><td colspan=4>error: "+H(r.error)+"</td></tr>"; return; }
+  TOOLS = r.tools; TOOLS_TARGET = TARGET; renderTools();
+}
+function renderTools(){
+  if(TOOLS_TARGET !== TARGET){ loadTools(); return; }
+  const q = $("toolFilter").value.trim().toLowerCase(), ty = $("toolType").value;
+  const list = TOOLS.map((t, i) => ({...t, i}))
+    .filter(t => (!ty || t.type === ty) && (!q || (t.name+" "+t.desc).toLowerCase().includes(q)));
+  $("toolsCount").textContent = "· " + TARGET.toUpperCase() + " · " + list.length + " of " + TOOLS.length;
+  $("toolRows").innerHTML = list.map(t => `<tr>
+      <td>${t.url ? `<a href="${H(t.url)}" target="_blank" rel="noopener noreferrer">${H(t.name)}</a>` : H(t.name)}${t.custom ? " <span class='badge'>yours</span>" : ""}</td>
+      <td><span class="badge">${TOOL_LABEL[t.type] || H(t.type)}</span></td>
+      <td>${H(t.desc)}</td>
+      <td style="white-space:nowrap">
+        ${t.url ? `<a class="ghost mini btnlink" href="${H(t.url)}" target="_blank" rel="noopener noreferrer">${t.url.includes("github.com/search") ? "Find" : "Get"}</a>` : ""}
+        ${t.type === "payload" ? `<button class="act mini" onclick="toolAddFile(${t.i})">Add file</button>` : ""}
+        ${t.type === "app" ? `<button class="ghost mini" onclick="document.querySelector('[data-view=packages]').click()">Install…</button>` : ""}
+        ${t.custom ? `<button class="ghost danger mini" onclick="delTool(${A(t.id)})">✕</button>` : ""}
+      </td></tr>`).join("") || "<tr><td colspan=4 class='muted'>no matches</td></tr>";
+}
+function toolAddFile(i){ TOOL_PICK = TOOLS[i]; $("toolFile").value = ""; $("toolFile").click(); }
+async function toolFilePicked(){
+  const f = $("toolFile").files[0]; if(!f || !TOOL_PICK) return;
+  const fd = new FormData(); fd.append("file", f);
+  $("toolLog").textContent = "adding "+f.name+"…";
+  const r = await api("/api/payloads/add", {method:"POST", body:fd});
+  $("toolLog").textContent = r.ok ? `${TOOL_PICK.name}: ${f.name} added to Payload sender favourites.` : "error: "+r.error;
+}
+async function addTool(){
+  const body = {target:TARGET, name:$("ntName").value, type:$("ntType").value, url:$("ntUrl").value, desc:$("ntDesc").value};
+  const r = await postJSON("/api/tools/add", body);
+  if(!r.ok){ alert("error: "+r.error); return; }
+  ["ntName","ntUrl","ntDesc"].forEach(id => $(id).value = "");
+  loadTools();
+}
+async function delTool(id){ if(!confirm("Remove this tool from the list?")) return; await postJSON("/api/tools/delete", {id}); loadTools(); }
+
 // ============================================================ STORAGE
 let STORAGE_CTRL = null;
 async function scanStorage(){

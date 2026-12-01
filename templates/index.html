@@ -41,6 +41,9 @@
   button.act:hover{filter:brightness(1.12)}
   button.ghost{background:#17202f;color:var(--txt);border:1px solid var(--line)}
   button.danger{background:var(--danger)}
+  a.btnlink{display:inline-block;background:#17202f;color:var(--txt);border:1px solid var(--line);text-decoration:none}
+  a.btnlink:hover{filter:brightness(1.25)}
+  #toolRows a:not(.btnlink){color:var(--txt)}
   .hidden{display:none}
   .status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
   .stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px}
@@ -117,6 +120,7 @@
     <button data-view="payload">Payload sender</button>
     <button data-view="files">File manager</button>
     <button data-view="debug">PS4Debug <span class="ps4only">PS4</span></button>
+    <button data-view="tools">Tools</button>
     <button data-view="storage">Storage</button>
     <button data-view="activity">Activity log</button>
     <button data-view="settings">Settings</button>
@@ -371,6 +375,30 @@
     </section>
 
     <!-- STORAGE -->
+    <section id="view-tools" class="hidden">
+      <div class="card">
+        <h2>Homebrew tools <span class="muted" id="toolsCount"></span></h2>
+        <p class="note">Where to get the usual homebrew for this console. <b>Payloads</b>: download the .bin/.elf, then press <i>Add file</i> to put it in your Payload sender favourites. <b>Apps</b>: download the .pkg and install it from Packages. Links open on the developer's own page.</p>
+        <div class="row">
+          <input type="search" id="toolFilter" placeholder="filter by name or description" oninput="renderTools()">
+          <select id="toolType" onchange="renderTools()"><option value="">all types</option><option value="payload">payloads</option><option value="app">apps</option><option value="web">web tools</option><option value="pc">PC tools</option></select>
+        </div>
+        <table><thead><tr><th>Tool</th><th>Type</th><th>What it does</th><th></th></tr></thead><tbody id="toolRows"></tbody></table>
+        <input type="file" id="toolFile" accept=".bin,.elf" class="hidden" onchange="toolFilePicked()">
+        <span class="muted" id="toolLog"></span>
+      </div>
+      <div class="card">
+        <h2>Add your own</h2>
+        <div class="row">
+          <input type="text" id="ntName" placeholder="name">
+          <select id="ntType"><option value="payload">payload</option><option value="app">app</option><option value="web">web tool</option><option value="pc">PC tool</option></select>
+          <input type="text" id="ntUrl" placeholder="https://… (optional)" style="flex:1">
+          <input type="text" id="ntDesc" placeholder="what it does (optional)" style="flex:1">
+          <button class="act" onclick="addTool()">Add</button>
+        </div>
+      </div>
+    </section>
+
     <section id="view-storage" class="hidden">
       <div class="card">
         <h2>Storage overview</h2>
@@ -742,6 +770,6 @@ async function saveSettings(){
 // init
 loadConfig().then(refreshStatus);
 </script>
-<script src="/static/extras.js?v=9"></script>
+<script src="/static/extras.js?v=10"></script>
 </body>
 </html>
