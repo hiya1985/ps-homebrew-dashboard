@@ -646,6 +646,21 @@
         <div class="row"><label>Debug port</label><input type="text" id="ps5_debug_port" style="min-width:90px"><span class="note">0 = disabled</span></div>
       </div>
       <div class="card">
+        <h2>Phone access <span class="muted" id="accState"></span></h2>
+        <p class="muted" style="margin-top:-6px">Use the dashboard from a phone or tablet on your home network. Each device pairs once
+          with a code shown here. Traffic on your network isn't encrypted, so only turn this on at home.</p>
+        <div class="row"><label style="min-width:0"><input type="checkbox" id="accOn" onchange="setAccess(this.checked)"> Allow paired devices on my home network</label></div>
+        <div id="accBody" class="hidden">
+          <div class="note" id="accRestart"></div>
+          <div class="row"><span class="muted">Open on the phone:</span> <span class="mono" id="accUrls"></span></div>
+          <div class="row">
+            <button class="act" onclick="newPairCode()">New pairing code</button>
+            <span class="mono" id="accCode" style="font-size:22px;letter-spacing:4px"></span><span class="muted" id="accCodeInfo"></span>
+          </div>
+          <table><thead><tr><th>Paired device</th><th>Paired</th><th>Last used</th><th></th></tr></thead><tbody id="accDevices"></tbody></table>
+        </div>
+      </div>
+      <div class="card">
         <h2>Dashboard</h2>
         <div class="row"><label>Theme</label><select id="app_theme"><option value="auto">follow system</option><option value="dark">dark</option><option value="light">light</option></select></div>
         <div class="row"><label>Updates</label><input type="checkbox" id="app_check_updates"><span class="muted">check GitHub for a newer release (only sends a request to api.github.com)</span></div>
@@ -998,6 +1013,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=22"></script>
+<script src="/static/extras.js?v=23"></script>
 </body>
 </html>

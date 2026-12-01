@@ -505,6 +505,70 @@ def test_remote_install_end_to_end(client, base, monkeypatch, tmp_path):
         R._stop_server()
 
 
+# ---------------------------------------------------------------- phone access
+@pytest.fixture
+def lan(monkeypatch):
+    monkeypatch.setattr(A.ACCESS, "ips", lambda: ["192.168.1.53"])
+    monkeypatch.setattr(A.ACCESS, "bound_lan", True)
+    A.ACCESS.code = None
+    (F.DATA / "sessions.json").unlink(missing_ok=True)
+    pc = A.app.test_client()
+    phone = A.app.test_client()
+    phone.environ_base["REMOTE_ADDR"] = "192.168.1.70"
+    yield pc, phone, "http://192.168.1.53:8777"
+    (F.DATA / "sessions.json").unlink(missing_ok=True)
+
+
+def test_phone_blocked_when_access_off(client, base):
+    phone = A.app.test_client(); phone.environ_base["REMOTE_ADDR"] = "192.168.1.70"
+    assert phone.get("/api/config", base_url=base).status_code == 403
+
+
+def test_phone_must_pair(lan, base):
+    pc, phone, url = lan
+    assert phone.get("/", base_url=url).status_code == 302                         # -> /pair
+    assert phone.get("/pair", base_url=url).status_code == 200
+    assert phone.get("/api/config", base_url=url).status_code == 401
+    assert phone.post("/api/access/code", base_url=url).status_code == 403          # can't manage from a phone
+    assert phone.get("/api/config", base_url="http://evil.example:8777").status_code == 403
+    outsider = A.app.test_client(); outsider.environ_base["REMOTE_ADDR"] = "8.8.8.8"
+    assert outsider.get("/pair", base_url=url).status_code == 403                   # public address
+
+
+def test_pairing_flow_and_removal(lan, base):
+    pc, phone, url = lan
+    code = pc.post("/api/access/code", base_url=base).get_json()["code"]
+    wrong = "000000" if code != "000000" else "111111"
+    r = phone.post("/api/pair", base_url=url, json={"code": wrong})
+    assert r.status_code == 403 and "4 tries left" in r.get_json()["error"]
+    r = phone.post("/api/pair", base_url=url, json={"code": code, "name": "test phone"})
+    assert r.get_json()["ok"] and "HttpOnly" in r.headers["Set-Cookie"] and "SameSite=Strict" in r.headers["Set-Cookie"]
+    assert phone.get("/api/config", base_url=url).status_code == 200                # paired
+    assert phone.post("/api/pair", base_url=url, json={"code": code}).status_code == 403   # one code, one device
+    devs = pc.get("/api/access", base_url=base).get_json()["devices"]
+    assert [d["name"] for d in devs] == ["test phone"]
+    pc.post("/api/access/remove", base_url=base, json={"id": devs[0]["id"]})
+    assert phone.get("/api/config", base_url=url).status_code == 401                # removed
+
+
+def test_pairing_code_locks_after_5_tries(lan, base):
+    pc, phone, url = lan
+    code = pc.post("/api/access/code", base_url=base).get_json()["code"]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(5):
+        phone.post("/api/pair", base_url=url, json={"code": wrong})
+    assert phone.post("/api/pair", base_url=url, json={"code": code}).status_code == 403
+    assert pc.get("/api/access", base_url=base).get_json()["code"] is None
+
+
+def test_phone_cross_origin_post_blocked(lan, base):
+    pc, phone, url = lan
+    code = pc.post("/api/access/code", base_url=base).get_json()["code"]
+    phone.post("/api/pair", base_url=url, json={"code": code})
+    r = phone.post("/api/config", base_url=url, json={}, headers={"Origin": "http://evil.example"})
+    assert r.status_code == 403
+
+
 def test_pointer_chain_parsing():
     import pointers as P
     assert P.parse_chain({"module": "eboot.bin", "offset": "0x10", "offsets": ["0x8", 16]}) == \

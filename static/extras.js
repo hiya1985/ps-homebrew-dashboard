@@ -463,6 +463,29 @@ async function refindCheat(id, btn){
   loadCheats(true);
 }
 
+// ============================================================ PHONE ACCESS
+let ACC_TIMER = null;
+window.view_settings = () => loadAccess();
+function showAccess(r){
+  if(!r.ok){ $("accState").textContent = r.error ? "· " + r.error : ""; $("accOn").disabled = true; return; }
+  $("accOn").checked = r.enabled; $("accBody").classList.toggle("hidden", !r.enabled && !r.listening);
+  $("accState").textContent = r.listening ? "· on" : r.enabled ? "· restart the dashboard to start" : "· off";
+  $("accRestart").textContent = r.enabled && !r.listening ? "Close the dashboard window and start it again to turn phone access on. Windows may ask to allow it on private networks: allow it."
+    : !r.enabled && r.listening ? "Restart the dashboard to turn phone access off. Until then paired devices still work." : "";
+  $("accUrls").textContent = r.urls.join("  ·  ") || "no home network found";
+  $("accCode").textContent = r.code || "";
+  $("accCodeInfo").textContent = r.code ? ` valid for ${Math.ceil(r.code_secs/60)} min · type it on the phone` : "";
+  $("accDevices").innerHTML = r.devices.map(d => `<tr><td>${H(d.name.length > 60 ? d.name.slice(0, 60) + "…" : d.name)}</td><td>${H(when(d.created))}</td><td>${H(when(d.last))}</td>
+    <td><button class="ghost danger mini" onclick="removeDevice(${A(d.id)})">Remove</button></td></tr>`).join("")
+    || "<tr><td colspan=4 class='muted'>no paired devices</td></tr>";
+  clearTimeout(ACC_TIMER);
+  if(r.code && !$("view-settings").classList.contains("hidden")) ACC_TIMER = setTimeout(loadAccess, 15000);
+}
+async function loadAccess(){ showAccess(await api("/api/access")); }
+async function setAccess(on){ showAccess(await postJSON("/api/access", {enabled:on})); }
+async function newPairCode(){ showAccess(await postJSON("/api/access/code", {})); }
+async function removeDevice(id){ if(confirm("Remove this device? It will need a new pairing code.")) showAccess(await postJSON("/api/access/remove", {id})); }
+
 // ============================================================ CHEAT FILES
 let CF = [], CF_STATE = {};
 async function cfLoad(){

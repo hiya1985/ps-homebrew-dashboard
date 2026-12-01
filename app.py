@@ -33,8 +33,9 @@ import ftplib
 import os.path
 from pathlib import Path
 
-from flask import Flask, request, jsonify, render_template, send_file, abort
+from flask import Flask, request, jsonify, render_template, send_file, abort, redirect
 
+import access
 import features
 
 try:
@@ -142,6 +143,7 @@ DEFAULT_CONFIG = {
         "setup_done": False,     # first-run setup shown until this is true
         "check_updates": True,   # ask GitHub for a newer release (once every few hours)
         "theme": "auto",         # auto / dark / light
+        "lan_access": False,     # phone access: also listen on the home network (restart needed)
     },
     "ps4": {
         "ip": "192.168.1.100",  # set your console's IP in Settings
@@ -327,18 +329,35 @@ def ps4dbg_err(e):
 # only requests addressed to our own host and coming from our own page.
 PORT = 8777
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+ACCESS = access.Access(PORT, HOME_DIR / "data" / "sessions.json", read_json, atomic_write_json)
+PAIR_OPEN = ("/pair", "/api/pair")              # the only things an unpaired device may load
+LOCAL_ONLY = ("/api/access",)                   # managing phone access: from this PC only
 
 
 @app.before_request
 def _guard():
-    if request.host not in ALLOWED_HOSTS:
-        abort(403)                                   # DNS rebinding
+    if not ACCESS.host_ok(request.host):
+        abort(403)                                   # DNS rebinding (only IP hosts of this PC)
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         abort(403)
     origin = request.headers.get("Origin")
     if request.method not in ("GET", "HEAD", "OPTIONS") and origin \
-            and origin.split("//", 1)[-1] not in ALLOWED_HOSTS:
+            and origin.split("//", 1)[-1] != request.host:
+        abort(403)                                   # CSRF: a page from another origin
+    remote = request.remote_addr or ""
+    if ACCESS.is_local(remote):
+        return None
+    # another device on the network (only when phone access is on)
+    if not ACCESS.bound_lan or not ACCESS.remote_allowed(remote):
         abort(403)
+    if request.path.startswith(LOCAL_ONLY):
+        return err("phone access can only be managed from the PC", 403)
+    if request.path in PAIR_OPEN:
+        return None
+    if not ACCESS.valid(request.cookies.get(access.COOKIE)):
+        if request.method == "GET" and not request.path.startswith("/api/"):
+            return redirect("/pair")
+        return err("this device isn't paired. Open the dashboard address to pair it.", 401)
 
 
 @app.after_request
@@ -352,6 +371,57 @@ def _headers(resp):
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+# ----------------------------- phone access ----------------------------------
+@app.get("/pair")
+def pair_page():
+    return app.response_class(access.PAIR_PAGE, mimetype="text/html")
+
+
+@app.post("/api/pair")
+def api_pair():
+    data = request.get_json(force=True, silent=True) or {}
+    token, problem = ACCESS.pair(data.get("code", ""), data.get("name") or request.remote_addr)
+    if problem:
+        return err(problem, 403)
+    features.log_event("access", f"paired a device at {request.remote_addr}")
+    resp = jsonify({"ok": True})
+    resp.set_cookie(access.COOKIE, token, max_age=365 * 86400, httponly=True, samesite="Strict", path="/")
+    return resp
+
+
+@app.get("/api/access")
+def api_access():
+    cfg = load_config()
+    code = ACCESS.current_code()
+    return jsonify({"ok": True, "enabled": bool(cfg["app"].get("lan_access")), "listening": ACCESS.bound_lan,
+                    "urls": ACCESS.urls(), "devices": ACCESS.devices(),
+                    "code": code["code"] if code else None,
+                    "code_secs": int(code["expires"] - time.time()) if code else 0})
+
+
+@app.post("/api/access")
+def api_access_set():
+    data = request.get_json(force=True, silent=True) or {}
+    with CONFIG_LOCK:
+        cfg = load_config()
+        cfg["app"]["lan_access"] = bool(data.get("enabled"))
+        save_config(cfg)
+    features.log_event("access", f"phone access {'turned on' if cfg['app']['lan_access'] else 'turned off'}")
+    return api_access()
+
+
+@app.post("/api/access/code")
+def api_access_code():
+    ACCESS.new_code()
+    return api_access()
+
+
+@app.post("/api/access/remove")
+def api_access_remove():
+    ACCESS.remove(str((request.get_json(force=True, silent=True) or {}).get("id", "")))
+    return api_access()
 
 
 # ----------------------------- config API ------------------------------------
@@ -1081,10 +1151,15 @@ def main():
     print(f"PS Homebrew Dashboard v{VERSION} -> {url}")
     print(f"settings and data: {HOME_DIR}")
     print("Keep this window open while you use it; close it to stop the dashboard.")
+    host = "127.0.0.1"
+    if load_config()["app"].get("lan_access"):
+        host = "0.0.0.0"               # phone access: devices must pair (see access.py)
+        ACCESS.bound_lan = True
+        print("Phone access is ON: paired devices can open " + ", ".join(ACCESS.urls()))
     if open_browser:
         # the .exe has no start.bat: open the page once the server is up
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    app.run(host="127.0.0.1", port=PORT, debug=False)
+    app.run(host=host, port=PORT, debug=False, threaded=True)
 
 
 if __name__ == "__main__":
