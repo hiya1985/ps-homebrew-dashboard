@@ -256,7 +256,9 @@ def api_rpi_progress():
         tid = int(request.args.get("task_id", ""))
     except ValueError:
         return F.err("bad task id")
-    t = TASKS.get(tid, {})
+    t = TASKS.get(tid)
+    if t is None:                                  # e.g. the dashboard restarted mid-install
+        return F.err("this install isn't known to the dashboard any more; check the PS4's notifications", 404)
     problem = None
     try:
         d = rpi_call(_console(), "/api/get_task_progress", {"task_id": tid})

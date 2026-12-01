@@ -2183,8 +2183,11 @@ def is_game_process(info):
     return info.get("name", "").lower() == "eboot.bin"
 
 
-async def _checked_write(ps4, pid, addr, data, allow_code=False, allow_system=False, expect=None):
+async def _checked_write(ps4, pid, addr, data, allow_code=False, allow_system=False, expect=None,
+                         check_only=False):
     """Validate the target, write, read back. Returns a result dict.
+    check_only: run every check but don't write (to validate a group of
+    patches before writing any of them).
     expect = {"name", "title_id"}: refuse unless the PID still belongs to that
     process (PIDs are reused after a game closes or the console reboots)."""
     if expect is not None:
@@ -2221,6 +2224,8 @@ async def _checked_write(ps4, pid, addr, data, allow_code=False, allow_system=Fa
                              "Patching code is how many cheats work, but a wrong patch crashes the game."}
         if not r.prot & 2:
             return {"ok": False, "error": f"0x{addr:X} is in '{C.map_name(r)}' ({C.prot_str(r.prot)}), which is read-only"}
+    if check_only:
+        return {"ok": True, "checked": True, "process": info}
     old = await ps4.read_memory(pid, addr, len(data))
     if old is None:
         return {"ok": False, "error": f"could not read 0x{addr:X} before writing"}

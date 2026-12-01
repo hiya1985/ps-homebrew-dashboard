@@ -43,9 +43,11 @@ rem Open the browser a few seconds after the server starts.
 start "" /b powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep 3; Start-Process '%URL%'"
 
 echo Starting the dashboard at %URL%
-echo Keep this window open while you use it. Close it (or press Ctrl+C) to stop.
+echo It stops by itself when you close the dashboard page (or close this window).
 echo.
 %PY% app.py
-echo.
-echo The dashboard stopped.
-pause
+if errorlevel 1 (
+    echo.
+    echo The dashboard stopped with an error, see above.
+    pause
+)

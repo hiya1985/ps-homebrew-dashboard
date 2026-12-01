@@ -252,6 +252,15 @@ def api_cheatfiles_apply():
         base = await _module_base(p, pid, d.get("process") or "eboot.bin")
         if base is None:
             return {"ok": False, "error": f"PID {pid} has no '{d.get('process')}' loaded. Is the game running?"}
+        # check every patch first (mapping, code, game), so a cheat is never left
+        # half applied because a later patch needed a confirmation or was unmapped
+        for patch in mod["patches"]:
+            blob = bytes.fromhex(patch["on"] if on else patch["off"])
+            res = await F._checked_write(p, pid, base + patch["offset"], blob, allow_code, allow_system,
+                                         check_only=True)
+            if not res["ok"]:
+                res["done"] = []
+                return res
         done = []
         for patch in mod["patches"]:
             blob = bytes.fromhex(patch["on"] if on else patch["off"])

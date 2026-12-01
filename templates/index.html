@@ -663,6 +663,8 @@
       <div class="card">
         <h2>Dashboard</h2>
         <div class="row"><label>Theme</label><select id="app_theme"><option value="auto">follow system</option><option value="dark">dark</option><option value="light">light</option></select></div>
+        <div class="row"><label>When closed</label><input type="checkbox" id="app_keep_running"><span class="muted">keep running in the background after the page is closed.
+          Needed for auto-send and automatic save backups; otherwise the dashboard stops when you close its page.</span></div>
         <div class="row"><label>Updates</label><input type="checkbox" id="app_check_updates"><span class="muted">check GitHub for a newer release (only sends a request to api.github.com)</span></div>
         <div class="row"><label>Version</label><span class="mono" id="appVersion"></span><button class="ghost mini" onclick="checkUpdate(true)">Check now</button><span class="muted" id="updStatus"></span></div>
         <div class="row"><label>Setup</label><button class="ghost mini" onclick="openSetup()">Run first-time setup again</button></div>
@@ -994,13 +996,14 @@ function fillSettings(){
     const el=$(t+"_"+k); if(el) el.value=Array.isArray(CFG[t][k])?CFG[t][k].join("\n"):CFG[t][k];
   }
   $("app_theme").value=CFG.app.theme||"auto"; $("app_check_updates").checked=CFG.app.check_updates!==false;
+  $("app_keep_running").checked=!!CFG.app.keep_running;
 }
 async function saveSettings(){
   const payload={ps4:{},ps5:{}};
   for(const t of ["ps4","ps5"]) for(const k of Object.keys(CFG[t])){
     const el=$(t+"_"+k); if(el) payload[t][k]=el.value;
   }
-  payload.app={theme:$("app_theme").value, check_updates:$("app_check_updates").checked};
+  payload.app={theme:$("app_theme").value, check_updates:$("app_check_updates").checked, keep_running:$("app_keep_running").checked};
   const r=await api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
   if(r.ok){ CFG=r.config; updateTargetInfo(); $("payloadPort").value=CFG[TARGET].payload_port; applyTheme(); checkUpdate(); $("setLog").textContent="saved"; }
   else $("setLog").textContent="error: "+r.error;
@@ -1013,6 +1016,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=23"></script>
+<script src="/static/extras.js?v=25"></script>
 </body>
 </html>

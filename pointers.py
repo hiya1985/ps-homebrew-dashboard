@@ -79,6 +79,8 @@ def api_pointer_map():
     def gen():
         ps4 = _new_ps4()
         t0 = last = time.time()
+        with _lock:
+            SESSIONS.clear()        # one pointer map at a time: they can be hundreds of MB
         try:
             maps = list(C.run_async(ps4.get_process_maps(pid), 15) or [])
             readable = sorted((m for m in maps if _readable(m)), key=lambda m: m.start)
@@ -132,7 +134,7 @@ def api_pointer_map():
             with _lock:
                 SESSIONS[sid] = {"pid": pid, "addrs": addrs[order], "vals": vals[order], "bases": bases,
                                  "ranges": ranges, "created": time.time(), "results": []}
-                for old in sorted(SESSIONS, key=lambda k: SESSIONS[k]["created"])[:-2]:
+                for old in sorted(SESSIONS, key=lambda k: SESSIONS[k]["created"])[:-1]:
                     SESSIONS.pop(old, None)
             yield F.jl({"done": {"ok": True, "id": sid, "pointers": int(len(addrs)), "scanned": done,
                                  "modules": len(bases), "secs": round(time.time() - t0, 1),

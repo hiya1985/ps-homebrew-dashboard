@@ -647,3 +647,111 @@ def test_pointer_chain_parsing():
     for bad in ({}, {"module": "x", "offset": 0, "offsets": []}, {"module": "x", "offset": -1, "offsets": [1]}):
         with pytest.raises(ValueError):
             P.parse_chain(bad)
+
+
+# ---------------------------------------------------------------- stop when the page is closed
+@pytest.fixture
+def life(monkeypatch):
+    import lifetime as L
+    L._reset()
+    exits = []
+    stop = threading.Event()
+    monkeypatch.setattr(L.os, "_exit", lambda code: exits.append(code) or stop.set())   # end the loop cleanly
+    monkeypatch.setattr(L, "GRACE", 0.3)
+    flags = {"keep": False, "busy": False}
+    t = L.watch(lambda: flags["keep"], lambda: flags["busy"], lambda: None, poll=0.05, stop=stop)
+    yield L, exits, flags
+    stop.set(); t.join(1)
+    L._reset()
+
+
+def test_no_exit_before_any_page(life):
+    L, exits, flags = life
+    time.sleep(0.6)
+    assert not exits
+
+
+def test_exit_after_last_page_closes(life):
+    L, exits, flags = life
+    L.heartbeat("a"); L.bye("a")
+    time.sleep(0.8)
+    assert exits == [0]
+
+
+def test_reload_does_not_exit(life):
+    L, exits, flags = life
+    L.heartbeat("a"); L.bye("a"); time.sleep(0.1); L.heartbeat("b")     # page reloaded
+    time.sleep(0.6)
+    assert not exits
+
+
+def test_waits_for_busy_job_and_streams(life):
+    L, exits, flags = life
+    flags["busy"] = True
+    L.request_started()                         # e.g. an upload still streaming
+    L.heartbeat("a"); L.bye("a")
+    time.sleep(0.6)
+    assert not exits
+    L.request_finished(); time.sleep(0.4)
+    assert not exits                            # the background job is still running
+    flags["busy"] = False; time.sleep(0.5)
+    assert exits == [0]
+
+
+def test_keep_running_setting(life):
+    L, exits, flags = life
+    flags["keep"] = True
+    L.heartbeat("a"); L.bye("a")
+    time.sleep(0.6)
+    assert not exits
+
+
+def test_heartbeat_endpoints(client, base):
+    import lifetime as L
+    L._reset()
+    client.post("/api/heartbeat", base_url=base, json={"page": "p1"})
+    assert L.open_pages() == 1
+    client.post("/api/bye", base_url=base, data=json.dumps({"page": "p1"}), content_type="application/json")
+    assert L.open_pages() == 0
+    L._reset()
+
+
+# ---------------------------------------------------------------- review round 2 fixes
+def test_empty_file_download(client, base, monkeypatch):
+    class FTP:
+        def voidcmd(self, c): pass
+        def size(self, p): return 0
+        def transfercmd(self, c, rest=None): return NS(recv=lambda n: b"", close=lambda: None)
+        def voidresp(self): pass
+        def quit(self): pass
+        def close(self): pass
+    monkeypatch.setattr(A, "ftp_connect", lambda c: FTP())
+    r = client.get("/api/ftp/download?target=ps4&path=/x/empty.log", base_url=base)
+    assert r.status_code == 200 and r.data == b"" and r.headers["Content-Length"] == "0"
+
+
+def test_cheat_never_half_applied(client, base, monkeypatch, fake_maps):
+    import io
+    import pointers as P
+    doc = json.dumps({"name": "T", "id": "CUSA00002", "version": "01.00", "process": "eboot.bin",
+                      "mods": [{"name": "two", "type": "checkbox", "memory": [
+                          {"offset": "10", "on": "01", "off": "00"},            # data: fine
+                          {"offset": "900000", "on": "90", "off": "C5"}]}]})   # outside the module: unmapped
+    fid = client.post("/api/cheatfiles/import", base_url=base, data={"file": (io.BytesIO(doc.encode()), "t.json")}).get_json()["id"]
+
+    class Game(FakePS4):
+        async def get_process_maps(self, pid):
+            return [NS(start=0x400000, end=0x500000, prot=3, name="eboot.bin")]
+    ps4 = Game("eboot.bin", "CUSA00002")
+    monkeypatch.setattr(P, "_new_ps4", lambda: ps4)
+    r = client.post("/api/cheatfiles/apply", base_url=base, json={"id": fid, "mod": 0, "on": True, "pid": 5})
+    assert not r.get_json()["ok"] and not ps4.writes                         # nothing written at all
+    client.post("/api/cheatfiles/delete", base_url=base, json={"id": fid})
+
+
+def test_rpi_unknown_task_stops_polling(client, base):
+    import remoteinstall as R
+    R.TASKS.pop(999, None)
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "127.0.0.1"}})
+    r = client.get("/api/rpi/progress?task_id=999", base_url=base)
+    assert r.status_code == 404 and not r.get_json().get("retry")

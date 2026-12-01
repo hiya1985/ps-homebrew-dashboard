@@ -464,6 +464,29 @@ async function refindCheat(id, btn){
   loadCheats(true);
 }
 
+// ============================================================ PAGE LIFETIME
+// The dashboard stops when its last page is closed (unless "Keep running in
+// the background" is on), so tell it this page is open, and when it closes.
+const PAGE_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+function heartbeat(){
+  fetch("/api/heartbeat", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({page:PAGE_ID})})
+    .then(() => { const b = document.getElementById("stoppedBanner"); if(b) b.remove(); })
+    .catch(() => {
+      // the dashboard isn't running any more (closed with its last page, or its window was closed)
+      if(document.getElementById("stoppedBanner")) return;
+      const b = document.createElement("div"); b.id = "stoppedBanner";
+      b.style.cssText = "position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:90;background:var(--danger);color:#fff;padding:10px 16px;border-radius:10px;font-weight:600;box-shadow:0 6px 20px #0006;max-width:92vw";
+      b.textContent = "The dashboard has stopped. Start it again (PS-Homebrew-Dashboard.exe or start.bat), then reload this page.";
+      document.body.appendChild(b);
+    });
+}
+heartbeat(); setInterval(heartbeat, 15000);
+document.addEventListener("visibilitychange", () => { if(!document.hidden) heartbeat(); });
+window.addEventListener("pagehide", () => {
+  try{ navigator.sendBeacon("/api/bye", new Blob([JSON.stringify({page:PAGE_ID})], {type:"application/json"})); }catch(e){}
+});
+window.addEventListener("pageshow", e => { if(e.persisted) heartbeat(); });   // back/forward cache
+
 // ============================================================ PHONE ACCESS
 let ACC_TIMER = null;
 window.view_settings = () => loadAccess();

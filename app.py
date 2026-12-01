@@ -37,6 +37,7 @@ from flask import Flask, request, jsonify, render_template, send_file, abort, re
 
 import access
 import features
+import lifetime
 
 try:
     import ps4debug
@@ -144,6 +145,7 @@ DEFAULT_CONFIG = {
         "check_updates": True,   # ask GitHub for a newer release (once every few hours)
         "theme": "auto",         # auto / dark / light
         "lan_access": False,     # phone access: also listen on the home network (restart needed)
+        "keep_running": False,   # keep running after the page is closed (auto-send, automatic backups)
     },
     "ps4": {
         "ip": "192.168.1.100",  # set your console's IP in Settings
@@ -335,6 +337,22 @@ LOCAL_ONLY = ("/api/access",)                   # managing phone access: from th
 
 
 @app.before_request
+def _count_request():
+    """Track requests in progress so the dashboard never stops mid-transfer."""
+    from flask import g
+    g.lifetime_rid = object()
+    lifetime.request_started(g.lifetime_rid, request.path)
+    g.lifetime_counted = True
+
+
+@app.teardown_request
+def _uncount_request(exc):
+    from flask import g
+    if g.pop("lifetime_counted", False) and not g.pop("lifetime_on_close", False):
+        lifetime.request_finished(g.get("lifetime_rid"))
+
+
+@app.before_request
 def _guard():
     if not ACCESS.host_ok(request.host):
         abort(403)                                   # DNS rebinding (only IP hosts of this PC)
@@ -361,6 +379,16 @@ def _guard():
 
 
 @app.after_request
+def _close_hook(resp):
+    from flask import g
+    if g.get("lifetime_counted"):
+        g.lifetime_on_close = True           # streamed responses end when the stream closes
+        rid = g.get("lifetime_rid")
+        resp.call_on_close(lambda: lifetime.request_finished(rid))
+    return resp
+
+
+@app.after_request
 def _headers(resp):
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -371,6 +399,35 @@ def _headers(resp):
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+# ----------------------------- page lifetime ---------------------------------
+@app.post("/api/heartbeat")
+def api_heartbeat():
+    data = request.get_json(force=True, silent=True) or {}
+    lifetime.heartbeat(data.get("page", ""))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/bye")
+def api_bye():
+    data = request.get_json(force=True, silent=True) or {}
+    lifetime.bye(data.get("page", ""))
+    return jsonify({"ok": True})
+
+
+@app.get("/api/lifetime")
+def api_lifetime():
+    return jsonify({"ok": True, "pages": lifetime.open_pages(), "seen": lifetime._state["seen"],
+                    "inflight": lifetime._state["inflight"], "open": lifetime.open_requests(),
+                    "busy": bool(_background_busy()),
+                    "keep_running": bool(load_config()["app"].get("keep_running"))})
+
+
+def _background_busy():
+    """A job that must finish even with no page open."""
+    import remoteinstall
+    return bool(remoteinstall.SHARES) or features.AUTOBACKUP.status.get("running") or features.WATCH.busy
 
 
 # ----------------------------- phone access ----------------------------------
@@ -441,7 +498,7 @@ def _set_config():
     cfg = load_config()
     if isinstance(data.get("app"), dict):
         for k, v in data["app"].items():
-            if k in ("setup_done", "check_updates"):
+            if k in ("setup_done", "check_updates", "keep_running"):
                 cfg["app"][k] = bool(v)
             elif k == "theme" and v in ("auto", "dark", "light"):
                 cfg["app"][k] = v
@@ -752,7 +809,7 @@ def api_ftp_download():
         except ftplib.all_errors:
             size = None
         # byte ranges (video seeking; iPhones need them to play video at all)
-        start, end = 0, (size - 1 if size else None)
+        start, end = 0, (size - 1 if size is not None else None)     # 0-byte file: end = -1, nothing to send
         rng = re.fullmatch(r"bytes=(\d+)-(\d*)", request.headers.get("Range", "").strip())
         partial = bool(rng and size)
         if partial:
@@ -778,11 +835,16 @@ def api_ftp_download():
                 yield chunk
         finally:
             conn.close()
-            try:
-                ftp.voidresp()
-                ftp.quit()
-            except Exception:
-                pass
+            if partial and left == 0 and end < size - 1:
+                # stopped before the end of the file on purpose (a byte range): the
+                # server's "transfer aborted" reply can take seconds; don't wait for it
+                ftp.close()
+            else:
+                try:
+                    ftp.voidresp()
+                    ftp.quit()
+                except Exception:
+                    ftp.close()
 
     from urllib.parse import quote
     name = os.path.basename(path.rstrip("/")) or "download.bin"
@@ -800,7 +862,8 @@ def api_ftp_download():
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     resp = app.response_class(stream(), status=206 if partial else 200,
                               mimetype=mime if inline else "application/octet-stream", headers=headers)
-    resp.call_on_close(ftp.close)       # browser gave up before/while streaming
+    resp.call_on_close(conn.close)      # HEAD, or the browser gave up before streaming
+    resp.call_on_close(ftp.close)
     return resp
 
 
@@ -1167,7 +1230,7 @@ def main():
         pass
     print(f"PS Homebrew Dashboard v{VERSION} -> {url}")
     print(f"settings and data: {HOME_DIR}")
-    print("Keep this window open while you use it; close it to stop the dashboard.")
+    print("It stops by itself when you close the dashboard page (unless Settings says keep running).")
     host = "127.0.0.1"
     if load_config()["app"].get("lan_access"):
         host = "0.0.0.0"               # phone access: devices must pair (see access.py)
@@ -1176,6 +1239,10 @@ def main():
     if open_browser:
         # the .exe has no start.bat: open the page once the server is up
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    lifetime.watch(keep_running=lambda: bool(load_config()["app"].get("keep_running")),
+                   busy=_background_busy,
+                   on_exit=lambda: print("The dashboard page was closed, so the dashboard stopped. "
+                                         "Start it again any time."))
     app.run(host=host, port=PORT, debug=False, threaded=True)
 
 

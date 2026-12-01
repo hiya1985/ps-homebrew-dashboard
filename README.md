@@ -53,6 +53,10 @@ For offline use only; don't use the memory editor in online games.
 folder and double-click it. No Python needed. It keeps `config.json` and `data/` next to
 the .exe. Windows SmartScreen may warn about an unsigned app: *More info → Run anyway*.
 
+The dashboard **stops by itself when you close its page** (a reload is fine), so it
+doesn't keep running in the background. Auto-send and automatic save backups need it
+running: turn on **Settings → Dashboard → keep running in the background** for those.
+
 **Windows with Python 3.10+:** double-click `start.bat`. The first time, it installs the
 requirements. Then it starts the dashboard and opens it in your browser. Keep its
 window open while you use the dashboard; close the window to stop it.
@@ -148,6 +152,9 @@ git push origin v1.1.0
   Installer.
 - **Phone access (opt-in):** pair a phone with a code to use the dashboard on your home
   network.
+- **Stops with its page:** the dashboard exits about 10 seconds after its last page is
+  closed, unless a job is still running (an upload, scan, remote install or automatic
+  backup). The option to keep it running in the background is in Settings.
 - **Safety:**
   - Freezing a value now requires that it was just written through the checked write.
   - Starting the dashboard twice no longer runs two copies on the same port.
