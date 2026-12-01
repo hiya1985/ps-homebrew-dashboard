@@ -163,7 +163,7 @@
       <div class="card">
         <h2>Favourite payloads</h2>
         <div class="row">
-          <input type="text" id="favPath" placeholder="add from a path on this PC, e.g. D:\PS4 APP\ps4debug_v1.1.19.bin" style="flex:1;min-width:300px" autocomplete="off">
+          <input type="text" id="favPath" placeholder="add from a path on this PC, e.g. D:\Payloads\ps4debug.bin" style="flex:1;min-width:300px" autocomplete="off">
           <button class="ghost" onclick="addFavPath()">Add</button>
         </div>
         <table><thead><tr><th>Payload</th><th>Size</th><th title="send automatically when the PS4 boots">Auto-send</th><th title="skip auto-send when this port is already open (payload already running)">Skip if port open</th><th></th></tr></thead><tbody id="favRows"></tbody></table>
@@ -354,7 +354,7 @@
           <select id="pkgKind" onchange="renderPkgs()"><option value="">all types</option><option>game</option><option>update</option><option>DLC</option><option>app</option></select>
         </div>
         <div class="row">
-          <input type="text" id="pkgPath" placeholder="or paste a full path, e.g. D:\PS4 APP\game.pkg" style="flex:1;min-width:300px" autocomplete="off">
+          <input type="text" id="pkgPath" placeholder="or paste a full path, e.g. D:\Packages\game.pkg" style="flex:1;min-width:300px" autocomplete="off">
           <button class="ghost" onclick="inspectPkgPath()">Check</button>
           <button class="ghost" onclick="uploadPkg($('pkgPath').value)">Upload</button>
         </div>
@@ -430,7 +430,7 @@
         <div class="row"><label>Payload port</label><input type="text" id="ps4_payload_port" style="min-width:90px"></div>
         <div class="row"><label>PS4Debug port</label><input type="text" id="ps4_ps4debug_port" style="min-width:90px"></div>
         <div class="row"><label>Firmware</label><input type="text" id="ps4_firmware" placeholder="e.g. 9.00" style="min-width:90px"><span class="note">used to check if a package will run on your console</span></div>
-        <div class="row" style="align-items:flex-start"><label>Package folders</label><textarea id="ps4_pkg_dirs" rows="3" placeholder="one folder per line, e.g. D:\PS4 APP" style="min-width:320px"></textarea><span class="note">folders on this PC listed in Packages</span></div>
+        <div class="row" style="align-items:flex-start"><label>Package folders</label><textarea id="ps4_pkg_dirs" rows="3" placeholder="one folder per line, e.g. D:\Packages" style="min-width:320px"></textarea><span class="note">folders on this PC listed in Packages</span></div>
       </div>
       <div class="card">
         <h2>PS5</h2>

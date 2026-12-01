@@ -7,6 +7,8 @@ running on it (GoldHEN / etaHEN FTP, a payload loader, PS4Debug).
 It is **not** a jailbreak or an exploit: the console must already be running a HEN.
 For offline use only; don't use the memory editor in online games.
 
+![Games & saves](docs/screenshots/games.png)
+
 ## Features
 
 | Tool | PS4 | PS5 | How |
@@ -26,6 +28,17 @@ For offline use only; don't use the memory editor in online games.
 | Memory editor: write values, saved addresses, freeze, undo, write history | ✅ | — | PS4Debug |
 
 \* auto-send is PS4 only.
+
+## Screenshots
+
+| | |
+|---|---|
+| **Connection status**<br>![Status](docs/screenshots/status.png) | **Payload sender** with favourites and auto-send<br>![Payload sender](docs/screenshots/payload.png) |
+| **FTP file manager** with recursive search<br>![File manager](docs/screenshots/files.png) | **Tools**: where to get common homebrew<br>![Tools](docs/screenshots/tools.png) |
+
+**PS4Debug**: process memory hex view, memory map paging, and the memory editor (locked until you tick *I understand*)
+
+![PS4Debug](docs/screenshots/ps4debug.png)
 
 ## Run
 
