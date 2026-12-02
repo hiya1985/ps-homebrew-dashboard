@@ -73,6 +73,23 @@ _LOCKS = {}      # (host, port) -> asyncio.Lock
 _OWNERS = {}     # (host, port) -> task holding the lock (makes it re-entrant)
 
 
+def drop_conns(host):
+    """Close the shared PS4Debug connection(s) to a console we stop using
+    (e.g. after switching saved consoles), so its single client slot is free.
+    Waits for a command in progress to finish first."""
+    async def go():
+        for key in [k for k in list(_CONNS) if k[0] == host]:
+            lock = _LOCKS.setdefault(key, asyncio.Lock())
+            async with lock:
+                conn = _CONNS.pop(key, None)
+                if conn:
+                    conn[1].close()
+    try:
+        HUB.run(go(), 10)
+    except Exception:
+        pass
+
+
 def _patch_ps4debug_pool():
     """Share one persistent PS4Debug connection instead of the library's pool.
 

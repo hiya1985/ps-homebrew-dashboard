@@ -53,10 +53,14 @@ def _http_url(u, public_only=False):
     if public_only:
         # images load in your browser: never let a catalog point it at this PC or
         # at devices on your home network (router pages, the console itself)
+        if "\\" in u or "%" in u.split("/", 3)[2]:
+            return ""      # browsers read "\" as "/" and decode %xx in hosts: parsers disagree, so refuse
         try:
             host = (urllib.parse.urlsplit(u).hostname or "").lower().rstrip(".")
         except ValueError:
             return ""
+        if not re.fullmatch(r"[a-z0-9.\-\[\]:]+", host, re.ASCII):
+            return ""      # non-ASCII hosts (e.g. full-width digits) are mapped by browsers; real ones use punycode
         if not host or host == "localhost" or host.endswith((".local", ".localhost", ".lan", ".home", ".internal")):
             return ""
         last = host.rsplit(".", 1)[-1]

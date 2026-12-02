@@ -46,7 +46,7 @@ def init(app, ctx):
     for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
               "save_config", "parse_ls_line", "probe_port", "probe_ftp", "send_payload_blob",
               "map_name", "prot_str", "find_region", "run_async", "APP_DIR", "HOME_DIR",
-              "VERSION", "REPO", "atomic_write_json", "read_json", "CONFIG_LOCK"):
+              "VERSION", "REPO", "atomic_write_json", "read_json", "CONFIG_LOCK", "drop_conns"):
         setattr(C, k, ctx[k])
     DATA = Path(C.HOME_DIR) / "data"
     for sub in ("payloads", "backups", "cache/icons"):
@@ -1762,10 +1762,24 @@ def api_profiles_use():
     with C.CONFIG_LOCK:
         cfg = C.load_config()
         slot = cfg[p["target"]]
+        old_ip = slot.get("ip")
         for k, v in p["settings"].items():
             if k in slot:                                   # only known settings, same types as before
                 slot[k] = v
         C.save_config(cfg)
+    if p["target"] == "ps4" and old_ip and old_ip != slot.get("ip"):
+        # another PS4: frozen values and memory searches belong to the old one.
+        # Never let the freezer write them into processes on the new console.
+        FREEZER._stop_all("stopped: you switched to another console")
+        with _scan_lock:
+            SCANS.clear()
+        try:
+            import pointers
+            with pointers._lock:
+                pointers.SESSIONS.clear()
+        except Exception:
+            pass
+        C.drop_conns(old_ip)                               # free the old console's PS4Debug slot
     log_event("console", f"switched {p['target'].upper()} to {p['name']} ({slot.get('ip')})")
     return jsonify({"ok": True, "config": cfg, "name": p["name"]})
 

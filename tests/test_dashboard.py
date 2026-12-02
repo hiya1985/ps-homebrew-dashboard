@@ -1153,3 +1153,26 @@ def test_editor_mixed_line_endings(client, base, monkeypatch):
     monkeypatch.setattr(A, "ftp_connect", lambda c: ftp)
     r = client.get("/api/ftp/text?target=ps4&path=/data/m.txt", base_url=base).get_json()
     assert r["mixed"] and r["crlf"]
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 3 fixes
+def test_image_filter_refuses_parser_tricks():
+    import store as S
+    for u in ("http://127.0.0.%31/a.png", "http://１２７.０.０.１/", "http://192.168.1.1\\@evil.com/x"):
+        assert S._http_url(u, public_only=True) == ""
+    assert S._http_url("https://cdn.example.org/a%20b.png", public_only=True)     # % in the path is fine
+
+
+def test_console_switch_stops_freezes_and_frees_old_connection(client, base, monkeypatch):
+    (F.DATA / "profiles.json").unlink(missing_ok=True)
+    dropped = []
+    monkeypatch.setattr(F.C, "drop_conns", lambda host: dropped.append(host))
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.1"}})
+    client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": "A"})
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.2"}})
+    b = client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": "B"}).get_json()["profiles"]
+    F.FREEZER.items = [("c", 1, 16, b"\1")]
+    F.SCANS["s"] = {"created": 0}
+    client.post("/api/profiles/use", base_url=base, json={"id": next(p["id"] for p in b if p["name"] == "A")})
+    assert F.FREEZER.items == [] and not F.SCANS and dropped == ["10.0.0.2"]
+    (F.DATA / "profiles.json").unlink(missing_ok=True)
