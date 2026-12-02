@@ -464,6 +464,99 @@ async function refindCheat(id, btn){
   loadCheats(true);
 }
 
+// ============================================================ GOLDHEN: PLUGINS + KERNEL LOG
+let PLG = null;
+window.view_goldhen = () => { if(!PLG) loadPlugins(); };
+async function loadPlugins(){
+  $("plgLog").textContent = "reading /data/GoldHEN…";
+  if(!GAMES.length){ const g = await api("/api/games?target="+TARGET); if(g.ok) GAMES = g.games; }
+  const r = await api("/api/plugins?target="+TARGET);
+  if(!r.ok){ $("plgLog").textContent = "error: "+r.error; return; }
+  PLG = r; $("plgLog").textContent = "";
+  const keep = $("plgSection").value || "default";
+  const ids = [...new Set([...r.order.filter(s => s !== "default"), ...GAMES.filter(g => g.kind === "game" || g.saves).map(g => g.id)])];
+  $("plgSection").innerHTML = `<option value="default">All games [default]</option>` +
+    ids.map(id => `<option value="${H(id)}">${H(gameTitle(id))} [${H(id)}]${r.sections[id] ? " ●" : ""}</option>`).join("");
+  $("plgSection").value = [...$("plgSection").options].some(o => o.value === keep) ? keep : "default";
+  renderPlugins();
+}
+function renderPlugins(){
+  if(!PLG) return;
+  const sec = $("plgSection").value, on = PLG.sections[sec] || {};
+  const elsewhere = p => Object.entries(PLG.sections).filter(([s, m]) => s !== sec && m[p]).map(([s]) => s === "default" ? "all games" : gameTitle(s));
+  const active = Object.values(PLG.sections).reduce((n, m) => n + Object.values(m).filter(Boolean).length, 0);
+  $("plgSummary").textContent = `· ${PLG.plugins.length} installed · ${active} turned on`;
+  $("plgRows").innerHTML = PLG.plugins.map(p => `<tr><td class="mono">${H(p.name)}</td><td>${SZ(p.size)}</td>
+    <td><input type="checkbox" ${on[p.path] ? "checked" : ""} onchange="setPlugin(${A(p.name)}, this)"></td>
+    <td class="muted">${H(elsewhere(p.path).join(", "))}</td>
+    <td><button class="ghost danger mini" onclick="deletePlugin(${A(p.name)})">✕</button></td></tr>`).join("")
+    || "<tr><td colspan=5 class='muted'>no plugins in /data/GoldHEN/plugins yet. Add one above (see GoldHEN_Plugins_Repository).</td></tr>";
+  $("plgIni").textContent = PLG.ini || "(no plugins.ini yet: it's created when you turn a plugin on)";
+}
+async function setPlugin(name, box){
+  box.disabled = true;
+  const sec = $("plgSection").value;
+  const r = await postJSON("/api/plugins/set", {target:TARGET, section:sec, plugin:name, enabled:box.checked});
+  box.disabled = false;
+  if(!r.ok){ box.checked = !box.checked; $("plgLog").textContent = "error: "+r.error; return; }
+  $("plgLog").textContent = `${name} ${box.checked ? "on" : "off"} for ${sec === "default" ? "all games" : gameTitle(sec)}. Starts with the game's next launch.`;
+  loadPlugins();
+}
+async function uploadPlugin(){
+  const f = $("plgFile").files[0]; if(!f){ $("plgLog").textContent = "pick a .prx file"; return; }
+  const fd = new FormData(); fd.append("file", f); fd.append("target", TARGET);
+  const r = await api("/api/plugins/upload", {method:"POST", body:fd});
+  $("plgLog").textContent = r.ok ? `added ${r.name}. Tick it below to turn it on.` : "error: "+r.error;
+  $("plgFile").value = ""; loadPlugins();
+}
+async function deletePlugin(name){
+  if(!confirm(`Delete ${name} from the console? It's also removed from plugins.ini.`)) return;
+  const r = await postJSON("/api/plugins/delete", {target:TARGET, plugin:name});
+  $("plgLog").textContent = r.ok ? `deleted ${name}` : "error: "+r.error; loadPlugins();
+}
+// ---- kernel log
+let KLOG = [], KLOG_CTRL = null;
+const KLOG_MAX = 5000;
+function klogMatch(){
+  const f = $("klogFilter").value.trim(); if(!f) return () => true;
+  const m = f.match(/^\/(.+)\/([a-z]*)$/);
+  if(m){ try{ const re = new RegExp(m[1], m[2] || "i"); return l => re.test(l); }catch(e){} }
+  const low = f.toLowerCase(); return l => l.toLowerCase().includes(low);
+}
+function klogRender(){
+  const ok = klogMatch(), out = $("klogOut");
+  out.textContent = KLOG.filter(e => ok(e.line)).map(e => e.t + "  " + e.line).join("\n")
+    || (KLOG_CTRL ? (KLOG.length ? "no lines match the filter" : "connected, waiting for log lines… (the console only logs when something happens: start a game or open a menu)") : "");
+  if($("klogFollow").checked) out.scrollTop = out.scrollHeight;
+}
+async function klogToggle(){
+  if(KLOG_CTRL){ KLOG_CTRL.abort(); return; }
+  const ctrl = new AbortController(); KLOG_CTRL = ctrl;
+  $("klogBtn").textContent = "Disconnect"; $("klogState").textContent = "connecting…";
+  let pending = false;
+  try{
+    await streamJSON("/api/klog?target="+TARGET, {signal:ctrl.signal}, m => {
+      if(m.connected){ $("klogState").textContent = "· live from " + m.connected; klogRender(); }
+      else if(m.closed) $("klogState").textContent = "· " + m.closed;
+      else if(m.done && !m.done.ok) $("klogState").textContent = "· error: " + m.done.error;
+      else if(m.line != null){
+        KLOG.push(m); if(KLOG.length > KLOG_MAX) KLOG.splice(0, KLOG.length - KLOG_MAX);
+        if(!pending){ pending = true; requestAnimationFrame(() => { pending = false; klogRender(); }); }
+      }
+    });
+  }catch(e){ if(e.name !== "AbortError") $("klogState").textContent = "· error: " + e; }
+  finally{
+    KLOG_CTRL = null; $("klogBtn").textContent = "Connect";
+    if(!/error|closed/.test($("klogState").textContent)) $("klogState").textContent = "· disconnected";
+  }
+}
+function klogSave(){
+  const blob = new Blob([KLOG.map(e => e.t + "  " + e.line).join("\n")], {type:"text/plain"});
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  a.download = `klog-${new Date().toISOString().slice(0,19).replace(/[:T]/g, "-")}.txt`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 // ============================================================ SAVED CONSOLES
 let PROFILES = [];
 async function loadProfiles(){ const r = await api("/api/profiles"); if(r.ok){ PROFILES = r.profiles; renderConsoleSel(); } }

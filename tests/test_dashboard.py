@@ -909,3 +909,50 @@ def test_saved_consoles_switch(client, base):
     assert len(r["profiles"]) == 2                                   # same name (any case) updates, no duplicate
     assert not client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": ""}).get_json()["ok"]
     (F.DATA / "profiles.json").unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- GoldHEN plugins + klog
+def test_plugins_ini_editing_keeps_the_rest():
+    import goldhen as G
+    ini = "; my notes\n[CUSA36309]\n/data/GoldHEN/plugins/afr.prx\n\n[CUSA00001]\n;/data/GoldHEN/plugins/x.prx\n"
+    a = G.set_plugin(ini, "default", "/data/GoldHEN/plugins/game_patch.prx", True)
+    b = G.set_plugin(a, "CUSA36309", "/data/GoldHEN/plugins/afr.prx", False)
+    c = G.set_plugin(b, "CUSA00001", "/data/GoldHEN/plugins/x.prx", True)
+    s, order = G.parse_ini(c)
+    assert c.startswith("; my notes\n") and order == ["CUSA36309", "CUSA00001", "default"]
+    assert s == {"CUSA36309": {"/data/GoldHEN/plugins/afr.prx": False},
+                 "CUSA00001": {"/data/GoldHEN/plugins/x.prx": True},
+                 "default": {"/data/GoldHEN/plugins/game_patch.prx": True}}
+    assert G.set_plugin(c, "CUSA36309", "/data/GoldHEN/plugins/afr.prx", False) == c       # idempotent
+
+
+def test_plugin_names_and_upload_checks(client, base, monkeypatch):
+    import io
+    import goldhen as G
+    for bad in ("../x.prx", "a/b.prx", "x.bin", "x .prx"):
+        r = client.post("/api/plugins/set", base_url=base, json={"section": "default", "plugin": bad, "enabled": True})
+        assert not r.get_json()["ok"]
+    stored = {}
+    class FTP:
+        def mkd(self, p): raise F.ftplib.error_perm("550")
+        def storbinary(self, cmd, f): stored[cmd] = f.read()
+    monkeypatch.setattr(F, "open_ftp", lambda t: ({}, FTP()))
+    monkeypatch.setattr(F, "ftp_quit", lambda ftp: None)
+    r = client.post("/api/plugins/upload", base_url=base, data={"file": (io.BytesIO(b"MZ not elf"), "x.prx")}).get_json()
+    assert not r["ok"] and not stored
+    r = client.post("/api/plugins/upload", base_url=base, data={"file": (io.BytesIO(b"\x7fELF...."), "ok.prx")}).get_json()
+    assert r["ok"] and "STOR /data/GoldHEN/plugins/ok.prx" in stored
+
+
+def test_klog_stream_lines(client, base, monkeypatch):
+    import goldhen as G
+    chunks = [b"line one\nline ", b"two\n", b""]
+    class Sock:
+        def settimeout(self, t): pass
+        def recv(self, n): return chunks.pop(0)
+        def close(self): pass
+    monkeypatch.setattr(G.socket, "create_connection", lambda *a, **k: Sock())
+    r = client.get("/api/klog?target=ps4", base_url=base)
+    msgs = [json.loads(l) for l in r.data.decode().splitlines() if l.strip()]
+    assert [m["line"] for m in msgs if "line" in m] == ["line one", "line two"]
+    assert any("closed" in m for m in msgs)

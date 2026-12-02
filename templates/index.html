@@ -249,6 +249,7 @@
     <button data-view="payload">Payload sender</button>
     <button data-view="files">File manager</button>
     <button data-view="debug">PS4Debug <span class="ps4only">PS4</span></button>
+    <button data-view="goldhen">GoldHEN</button>
     <button data-view="tools">Tools</button>
     <button data-view="storage">Storage</button>
     <button data-view="activity">Activity log</button>
@@ -579,6 +580,34 @@
     </section>
 
     <!-- STORAGE -->
+    <section id="view-goldhen" class="hidden">
+      <div class="card">
+        <h2>Plugins <span class="muted" id="plgSummary"></span></h2>
+        <p class="muted" style="margin-top:-6px">Turn GoldHEN plugins on for every game or for one game. Changes apply the next time the game
+          starts, if "load plugins" is on in GoldHEN's Plugins menu. Each change backs up plugins.ini to this PC first.</p>
+        <div class="row">
+          <label style="min-width:auto">Load for</label>
+          <select id="plgSection" onchange="renderPlugins()" style="min-width:240px"></select>
+          <button class="ghost" onclick="loadPlugins()" style="padding:8px 14px;border-radius:8px;cursor:pointer">Refresh</button>
+          <input type="file" id="plgFile" accept=".prx"><button class="act" onclick="uploadPlugin()">Add plugin</button>
+        </div>
+        <table><thead><tr><th>Plugin</th><th>Size</th><th title="loaded for the game chosen above">On</th><th>Also on for</th><th></th></tr></thead><tbody id="plgRows"></tbody></table>
+        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">plugins.ini as it is on the console</summary><pre id="plgIni"></pre></details>
+        <div class="log" id="plgLog"></div>
+      </div>
+      <div class="card">
+        <h2>Kernel log <span class="muted" id="klogState">live log from the console, read-only</span></h2>
+        <div class="row">
+          <button class="act" id="klogBtn" onclick="klogToggle()">Connect</button>
+          <input type="search" id="klogFilter" placeholder="filter lines (text or /regex/)" oninput="klogRender()" style="flex:1;min-width:200px">
+          <label style="min-width:auto"><input type="checkbox" id="klogFollow" checked> follow</label>
+          <button class="ghost mini" onclick="KLOG=[];klogRender()">Clear</button>
+          <button class="ghost mini" onclick="klogSave()">Save to file</button>
+        </div>
+        <pre id="klogOut" style="max-height:520px;min-height:200px;white-space:pre-wrap;word-break:break-all"></pre>
+      </div>
+    </section>
+
     <section id="view-tools" class="hidden">
       <div class="card">
         <h2>Homebrew tools <span class="muted" id="toolsCount"></span></h2>
@@ -1107,6 +1136,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=29"></script>
+<script src="/static/extras.js?v=30"></script>
 </body>
 </html>

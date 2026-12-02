@@ -55,6 +55,8 @@ def init(app, ctx):
     import pointers                        # pointer scan (its own module; needs the helpers above)
     import cheatfiles                      # GoldHEN / PS4 Cheater cheat files
     import remoteinstall                   # install packages via Remote Package Installer
+    import goldhen                         # GoldHEN plugin manager + kernel log
+    goldhen.init(app)
     pointers.init(app)
     cheatfiles.init(app)
     remoteinstall.init(app)
