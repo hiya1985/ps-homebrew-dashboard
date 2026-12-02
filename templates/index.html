@@ -872,7 +872,7 @@ async function openEditor(path){
   if(!r.ok){ $("ftpLog").textContent="error: "+r.error; return; }
   TE={path, encoding:r.encoding, crlf:r.crlf, bom:r.bom, original:r.text.replace(/\r\n?/g,"\n")};
   $("teTitle").textContent=path; $("teText").value=r.text; $("teLog").textContent="";
-  $("teInfo").textContent=fmtBytes(r.size)+" · "+r.encoding+(r.crlf?" · CRLF":"")+(r.bom?" · BOM":"")+(RISKY(path)?" · system file: be careful, a bad edit here can stop the console from booting":"");
+  $("teInfo").textContent=fmtBytes(r.size)+" · "+r.encoding+(r.crlf?" · CRLF":"")+(r.bom?" · BOM":"")+(r.mixed?" · mixed line endings: saving makes them all "+(r.crlf?"CRLF":"LF"):"")+(RISKY(path)?" · system file: be careful, a bad edit here can stop the console from booting":"");
   $("textEditor").classList.remove("hidden"); $("teText").focus();
 }
 async function saveEditor(){
@@ -1157,6 +1157,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=33"></script>
+<script src="/static/extras.js?v=34"></script>
 </body>
 </html>

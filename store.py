@@ -10,6 +10,7 @@ link and the Packages page.
 import ipaddress
 import json
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -52,14 +53,28 @@ def _http_url(u, public_only=False):
     if public_only:
         # images load in your browser: never let a catalog point it at this PC or
         # at devices on your home network (router pages, the console itself)
-        host = (urllib.parse.urlsplit(u).hostname or "").lower()
         try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-                return ""
+            host = (urllib.parse.urlsplit(u).hostname or "").lower().rstrip(".")
         except ValueError:
-            if host in ("localhost",) or host.endswith((".local", ".localhost", ".lan", ".home", ".internal")):
-                return ""
+            return ""
+        if not host or host == "localhost" or host.endswith((".local", ".localhost", ".lan", ".home", ".internal")):
+            return ""
+        last = host.rsplit(".", 1)[-1]
+        if re.fullmatch(r"(0x[0-9a-f]*|[0-9]+)", last):
+            # a numeric host: browsers also accept short forms (127.1, 3232235777,
+            # 0x7f.0.0.1) that ip_address() doesn't, so parse it the way they do
+            try:
+                ip = ipaddress.IPv4Address(socket.inet_aton(host))
+            except (OSError, ValueError):
+                return ""                          # odd numeric host: not worth the risk
+        else:
+            try:
+                ip = ipaddress.ip_address(host.strip("[]"))
+            except ValueError:
+                return u                           # an ordinary host name
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified \
+                or ip.is_multicast:
+            return ""
     return u
 
 
@@ -149,9 +164,13 @@ def api_store_install():
     data = request.get_json(force=True, silent=True) or {}
     iid = str(data.get("id", ""))
     path = _db_path()
-    if not path.exists():
-        return F.err("load the catalog first")
-    item = next((i for i in read_catalog(path) if i["id"] == iid), None)
+    with _lock:                                    # not while a refresh is replacing the file
+        if not path.exists():
+            return F.err("load the catalog first")
+        try:
+            item = next((i for i in read_catalog(path) if i["id"] == iid), None)
+        except Exception as e:
+            return F.err(f"the cached catalog can't be read ({e}). Press Reload catalog.", 500)
     if not item:
         return F.err("that item isn't in the catalog", 404)
     console = C.tgt_cfg("ps4")["ip"]

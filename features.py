@@ -1489,6 +1489,10 @@ class Watcher:
 
     def tick(self):
         ip = C.tgt_cfg("ps4")["ip"]
+        if ip != getattr(self, "ip", None):
+            # another console was chosen (saved consoles): start over, as if the
+            # dashboard had just started. Its first "online" is not a boot.
+            self.ip, self.up, self.misses = ip, None, 0
         now_up = ping(ip)
         was_up = self.up
         if now_up:
@@ -1517,9 +1521,16 @@ class Watcher:
             return                      # a send run is already in progress
         self.busy = True
         try:
+            booted_ip = C.tgt_cfg("ps4")["ip"]
             time.sleep(self.BOOT_DELAY)
             c = C.tgt_cfg("ps4")
+            if c["ip"] != booted_ip:
+                self.last = "another console was chosen; auto-send skipped"
+                return                  # never send to a console other than the one that booted
             for item in [i for i in read_favs() if i.get("auto")] if self.enabled() else []:
+                if C.tgt_cfg("ps4")["ip"] != booted_ip:
+                    self.last = "another console was chosen; auto-send stopped"
+                    return
                 port = int(item.get("skip_port") or 0)
                 if port and C.probe_port(c["ip"], port):
                     self.last = f"{item['name']}: already running (port {port} open), skipped"
@@ -1529,7 +1540,7 @@ class Watcher:
                              else f"auto-send of {item['name']} failed: {res['error']}")
                 notify_user("Payload sent" if res["ok"] else "Payload not sent", self.last)
                 time.sleep(3)
-            if AUTOBACKUP.games():
+            if AUTOBACKUP.games() and C.tgt_cfg("ps4")["ip"] == booted_ip:
                 AUTOBACKUP.run("console started")
         finally:
             self.busy = False

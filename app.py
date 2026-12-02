@@ -982,10 +982,12 @@ def api_ftp_text():
             text, enc = data.decode("utf-8-sig"), "utf-8"
         except UnicodeDecodeError:
             text, enc = data.decode("latin-1"), "latin-1"     # byte-for-byte: saving gives the same bytes back
-        crlf = "\r\n" in text
+        n_crlf, n_lf = text.count("\r\n"), text.count("\n")
+        crlf = n_crlf > 0 and n_crlf * 2 >= n_lf      # mostly CRLF: save with CRLF
+        mixed = 0 < n_crlf < n_lf                       # some of each: saving makes them all the same
         # the browser shows (and returns) plain \n; the save puts the original endings back
         return jsonify({"ok": True, "path": path, "text": text.replace("\r\n", "\n"), "encoding": enc,
-                        "crlf": crlf, "bom": bom, "size": len(data)})
+                        "crlf": crlf, "mixed": mixed, "bom": bom, "size": len(data)})
     except ftplib.error_perm as e:
         return err(f"can't read it: {e}", 404)
     except ftplib.all_errors as e:

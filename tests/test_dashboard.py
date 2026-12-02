@@ -1114,3 +1114,42 @@ def test_store_rejects_views_and_lan_images(tmp_path):
 
 def test_rename_needs_absolute_source(client, base):
     assert not client.post("/api/ftp/op", base_url=base, json={"op": "rename", "path": "data/a", "to": "/data/b"}).get_json()["ok"]
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 2 fixes
+def test_watcher_resets_when_console_switched(monkeypatch):
+    w = F.Watcher(); fired = []
+    w.fire = lambda: fired.append(1)
+    ips = iter(["10.0.0.1"] * 3 + ["10.0.0.2"] * 3)
+    ups = iter([False, False, False, True, True, True])                 # A offline, then B (already on)
+    monkeypatch.setattr(F.C, "tgt_cfg", lambda t: {"ip": next(ips)})
+    monkeypatch.setattr(F, "ping", lambda ip: next(ups))
+    for _ in range(6):
+        w.tick()
+    assert not fired                                                   # switching isn't a boot
+
+
+def test_fire_skips_if_console_changed(monkeypatch):
+    sent = []
+    seq = iter(["10.0.0.1", "10.0.0.2", "10.0.0.2", "10.0.0.2"])
+    monkeypatch.setattr(F.C, "tgt_cfg", lambda t: {"ip": next(seq), "payload_port": 9090})
+    monkeypatch.setattr(F.Watcher, "BOOT_DELAY", 0)
+    monkeypatch.setattr(F, "read_favs", lambda: [{"name": "x", "auto": True, "file": "x"}])
+    monkeypatch.setattr(F, "send_favourite", lambda *a, **k: sent.append(1) or {"ok": True})
+    w = F.Watcher(); monkeypatch.setattr(w, "enabled", lambda: True)
+    w.fire()
+    assert not sent and "another console" in w.last
+
+
+def test_plugins_ini_duplicate_sections():
+    import goldhen as G
+    ini = "[default]\n/data/GoldHEN/plugins/a.prx\n[CUSA00001]\n/x.prx\n[default]\n/data/GoldHEN/plugins/b.prx\n"
+    off = G.set_plugin(ini, "default", "/data/GoldHEN/plugins/b.prx", False)
+    assert G.parse_ini(off)[0]["default"]["/data/GoldHEN/plugins/b.prx"] is False
+
+
+def test_editor_mixed_line_endings(client, base, monkeypatch):
+    ftp = FakeFTPStore({"/data/m.txt": b"a\r\nb\nc\r\nd\r\n"})
+    monkeypatch.setattr(A, "ftp_connect", lambda c: ftp)
+    r = client.get("/api/ftp/text?target=ps4&path=/data/m.txt", base_url=base).get_json()
+    assert r["mixed"] and r["crlf"]

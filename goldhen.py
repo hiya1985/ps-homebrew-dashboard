@@ -71,31 +71,36 @@ def set_plugin(text, section, path, enabled):
     """Turn one plugin on or off in one section, keeping everything else
     (comments, order, other sections) as it was."""
     lines = text.splitlines()
-    start = end = None
+    # every block with this name (a file may repeat a [section]); parse_ini merges
+    # them, so an edit must cover all of them or a toggle could silently do nothing
+    blocks, cur = [], None
     for i, line in enumerate(lines):
         name = _header(line)
-        if name is not None and start is None and name == section:
-            start = i
-        elif name is not None and start is not None:
-            end = i
-            break
-    if start is None:                               # new section at the end
+        if name is not None:
+            if cur is not None:
+                blocks.append((cur, i))
+                cur = None
+            if name == section:
+                cur = i
+    if cur is not None:
+        blocks.append((cur, len(lines)))
+    if not blocks:                                  # new section at the end
         if enabled:
             if lines and lines[-1].strip():
                 lines.append("")
             lines += [f"[{section}]", path]
         return "\n".join(lines) + "\n"
-    end = end if end is not None else len(lines)
     found = False
-    for i in range(start + 1, end):
-        s = lines[i].strip()
-        if s.lstrip(";").strip() == path:
-            if found:                               # duplicate line: drop it
-                lines[i] = None
-                continue
-            found = True
-            lines[i] = path if enabled else ";" + path
+    for start, end in blocks:
+        for i in range(start + 1, end):
+            if lines[i].strip().lstrip(";").strip() == path:
+                if found:                           # the plugin listed again: drop the extra line
+                    lines[i] = None
+                    continue
+                found = True
+                lines[i] = path if enabled else ";" + path
     if not found and enabled:
+        start, end = blocks[0]
         insert = end
         while insert > start + 1 and not (lines[insert - 1] or "").strip():
             insert -= 1                             # before the blank lines that end the section
