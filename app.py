@@ -105,7 +105,10 @@ def console_changed(old_ip, new_ip):
     with CONFIG_LOCK:
         # two switches at once may get here in either order: go by what's saved
         # now, so the console in use is never retired and no other one escapes
-        cur = load_config()["ps4"].get("ip")
+        try:
+            cur = load_config()["ps4"].get("ip")
+        except Exception:                 # config.json briefly locked: the caller just saved new_ip
+            cur = new_ip
         if old_ip != cur:
             RETIRED.add(old_ip)
         RETIRED.discard(cur)
@@ -579,7 +582,8 @@ def api_set_config():
     with CONFIG_LOCK:            # read-modify-write as one step (theme click vs. Save)
         old_ip = load_config()["ps4"].get("ip")
         resp = _set_config()
-        new_ip = load_config()["ps4"].get("ip")
+        saved = resp.get_json(silent=True) if hasattr(resp, "get_json") else None
+        new_ip = (saved or {}).get("config", {}).get("ps4", {}).get("ip", old_ip)   # what was saved, no re-read
     console_changed(old_ip, new_ip)       # outside the lock: it may wait for a PS4Debug command
     return resp
 

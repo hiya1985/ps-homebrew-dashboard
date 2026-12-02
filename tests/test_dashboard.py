@@ -1251,3 +1251,15 @@ def test_concurrent_switches_retire_the_right_console(client, base, monkeypatch)
     A.console_changed("10.0.0.2", "10.0.0.3")                    # B->C handled first
     A.console_changed("10.0.0.1", "10.0.0.2")                    # then the older A->B
     assert A.RETIRED == {"10.0.0.1", "10.0.0.2"}
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 6 fix
+def test_console_switch_cleans_up_with_a_locked_config(monkeypatch):
+    dropped = []
+    monkeypatch.setattr(A, "drop_conns", lambda host: dropped.append(host))
+    def locked():
+        raise PermissionError("config.json is locked")
+    monkeypatch.setattr(A, "load_config", locked)
+    F.SCANS["s"] = {"created": 0}
+    A.console_changed("10.0.0.1", "10.0.0.2")
+    assert "10.0.0.1" in A.RETIRED and dropped == ["10.0.0.1"] and not F.SCANS
