@@ -188,9 +188,9 @@ def api_store_install():
     if d.get("status") != "success":
         return F.err(f"the installer said: {R.rpi_error(d)}", 502)
     tid = int(d.get("task_id", -1))
-    R.TASKS[tid] = {"name": item["name"], "token": None, "started": time.time(), "host": console}
+    key = R.add_task(console, tid, {"name": item["name"], "token": None, "started": time.time()})
     F.log_event("package", f"store install started: {item['name']} {item['version']} (task {tid})")
-    return jsonify({"ok": True, "task_id": tid, "name": item["name"]})
+    return jsonify({"ok": True, "task_id": key, "name": item["name"]})
 
 
 def init(app):

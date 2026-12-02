@@ -491,10 +491,10 @@ def test_remote_install_end_to_end(client, base, monkeypatch, tmp_path):
     try:
         assert client.get("/api/rpi/status", base_url=base).get_json()["available"]
         r = client.post("/api/rpi/install", base_url=base, json={"path": str(pkg)}).get_json()
-        assert r["ok"] and r["task_id"] == 7
+        assert r["ok"] and R.TASKS[r["task_id"]]["tid"] == 7 and R.TASKS[r["task_id"]]["host"] == "127.0.0.1"
         assert got["data"] == payload                                   # the console got the exact file
         token_url = got["url"]
-        p = client.get("/api/rpi/progress?task_id=7", base_url=base).get_json()
+        p = client.get(f"/api/rpi/progress?task_id={r['task_id']}", base_url=base).get_json()
         assert p["finished"] and p["total"] == len(payload)
         with pytest.raises(Exception):                                  # share removed once finished
             UR.urlopen(token_url, timeout=3)
@@ -1293,3 +1293,21 @@ def test_remote_install_stays_on_its_console(client, base, monkeypatch):
     r = client.post("/api/rpi/cancel", base_url=base, json={"task_id": 4242})       # unknown: never guess
     assert r.status_code == 404 and len(calls) == 2
     R.TASKS.pop(77, None)
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 11 fix
+def test_two_consoles_same_task_number_and_shares():
+    import remoteinstall as R
+    a = R.add_task("10.0.0.1", 1, {"name": "a.pkg", "token": None, "started": 0})
+    b = R.add_task("10.0.0.2", 1, {"name": "b.pkg", "token": None, "started": 0})
+    assert a != b and R.TASKS[a]["host"] == "10.0.0.1" and R.TASKS[b]["tid"] == 1
+    R.TASKS.pop(a); R.TASKS.pop(b)
+    # a running server for console A is never moved away while A's file is shared
+    R.SHARES["ta"] = {"path": "x", "name": "a.pkg", "size": 1, "last": time.time(), "sent": 0, "host": "10.0.0.1"}
+    saved = dict(R._server)
+    R._server.update(srv=object(), ip="10.99.99.99", port=1)
+    try:
+        with pytest.raises(OSError):
+            R._ensure_server("127.0.0.1")
+    finally:
+        R._server.clear(); R._server.update(saved); R.SHARES.pop("ta", None)

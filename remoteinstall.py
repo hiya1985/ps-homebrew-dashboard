@@ -34,10 +34,19 @@ C = F.C
 
 RPI_PORT = 12800
 SHARE_IDLE = 6 * 3600
-SHARES = {}            # token -> {"path", "name", "size", "last", "sent"}
-TASKS = {}             # task_id -> {"name", "token", "started"}
+SHARES = {}            # token -> {"path", "name", "size", "last", "sent", "host"}
+TASKS = {}             # our id -> {"name", "token", "started", "host", "tid"} (tid: the console's own number)
 _lock = threading.Lock()
-_server = {"srv": None, "thread": None, "ip": None, "port": None, "allow": None}
+_server = {"srv": None, "thread": None, "ip": None, "port": None}
+_next_id = iter(range(1, 1 << 62))
+
+
+def add_task(host, tid, info):
+    """Record an install. Each console numbers its own tasks (two PS4s can both
+    say "task 1"), so the page gets our own id, mapped to (console, its number)."""
+    key = next(_next_id)
+    TASKS[key] = {**info, "host": host, "tid": tid}
+    return key
 
 
 # ----------------------------------------------------------------- RPI client
@@ -78,15 +87,16 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _share(self):
-        allow = _server["allow"]
-        if allow and self.client_address[0] != allow:
-            self.send_error(403)
-            return None
         parts = self.path.split("?", 1)[0].lstrip("/").split("/", 1)
         with _lock:
             s = SHARES.get(parts[0]) if len(parts) == 2 else None
-            if s:
+            if s and s.get("host") and self.client_address[0] != s["host"]:
+                s = False                     # each file is served only to the console installing it
+            elif s:
                 s["last"] = time.time()
+        if s is False:
+            self.send_error(403)
+            return None
         if not s or unquote(parts[1]) != s["name"]:
             self.send_error(404)
             return None
@@ -164,12 +174,15 @@ def _lan_ip_towards(console_ip):
 def _ensure_server(console_ip):
     ip = _lan_ip_towards(console_ip)
     if _server["srv"] and _server["ip"] == ip:
-        _server["allow"] = console_ip
         return ip, _server["port"]
+    if _server["srv"] and any(s.get("host") != console_ip for s in SHARES.values()):
+        # moving the server to another network card would cut off that console's download
+        raise OSError("an install to another console is still being served from this PC; "
+                      "let it finish (or cancel it) first")
     _stop_server()
     srv = ThreadingHTTPServer((ip, 0), _Handler)
     srv.daemon_threads = True
-    _server.update(srv=srv, ip=ip, port=srv.server_address[1], allow=console_ip,
+    _server.update(srv=srv, ip=ip, port=srv.server_address[1],
                    thread=threading.Thread(target=srv.serve_forever, name="pkg-server", daemon=True))
     _server["thread"].start()
     return ip, _server["port"]
@@ -227,7 +240,8 @@ def api_rpi_install():
     name = os.path.basename(path)
     token = secrets.token_urlsafe(16)
     with _lock:      # share first, so the server can't be stopped as "idle" while it starts
-        SHARES[token] = {"path": path, "name": name, "size": os.path.getsize(path), "last": time.time(), "sent": 0}
+        SHARES[token] = {"path": path, "name": name, "size": os.path.getsize(path), "last": time.time(), "sent": 0,
+                         "host": console}
     try:
         with _lock:
             ip, port = _ensure_server(console)
@@ -247,10 +261,10 @@ def api_rpi_install():
             SHARES.pop(token, None)
         return F.err(f"the installer said: {rpi_error(d)}", 502)
     tid = int(d.get("task_id", -1))
-    TASKS[tid] = {"name": name, "token": token, "started": time.time(), "title": d.get("title", ""),
-                  "host": console}                 # progress/cancel always ask this console, even after a switch
+    # progress/cancel always ask this console, even after a switch
+    key = add_task(console, tid, {"name": name, "token": token, "started": time.time(), "title": d.get("title", "")})
     F.log_event("package", f"remote install started: {name} (task {tid})")
-    return jsonify({"ok": True, "task_id": tid, "title": d.get("title", ""), "name": name})
+    return jsonify({"ok": True, "task_id": key, "title": d.get("title", ""), "name": name})
 
 
 @bp.get("/api/rpi/progress")
@@ -264,7 +278,7 @@ def api_rpi_progress():
         return F.err("this install isn't known to the dashboard any more; check the PS4's notifications", 404)
     problem = None
     try:
-        d = rpi_call(t.get("host") or _console(), "/api/get_task_progress", {"task_id": tid})
+        d = rpi_call(t.get("host") or _console(), "/api/get_task_progress", {"task_id": t.get("tid", tid)})
         if d.get("status") != "success":
             problem = f"the installer said: {rpi_error(d)}"
     except Exception as e:
@@ -316,7 +330,7 @@ def api_rpi_cancel():
     if t is None:                 # never guess: the same number may be another install on another console
         return F.err("this install isn't known to the dashboard any more; stop it on the console", 404)
     try:
-        d = rpi_call(t.get("host") or _console(), "/api/stop_task", {"task_id": tid})
+        d = rpi_call(t.get("host") or _console(), "/api/stop_task", {"task_id": t.get("tid", tid)})
     except Exception as e:
         return F.err(f"couldn't reach the installer: {e}", 502)
     with _lock:
