@@ -1025,6 +1025,52 @@ def test_store_install_uses_catalog_url(client, base, monkeypatch):
     (F.DATA / "cache" / "store.db").unlink()
 
 
+def test_web_catalog_parsing():
+    import store as S
+    data = {"items": [
+        {"titleId": "UDAT99998", "name": "NoBD Toolkit", "description": "d", "categoryLabel": "Utility", "author": "LM",
+         "cover": "/images/UDAT99998/cover.png", "consoles": ["ps4"],
+         "latest": {"ps4": {"version": "2.05", "sizeLabel": "8.38 MB"}}, "updatedAt": "2026-12-02T02:07:51Z"},
+        {"titleId": "PPSA00001", "name": "PS5 only", "consoles": ["ps5"], "latest": {"ps5": {"version": "1"}}},
+        {"titleId": "../etc", "consoles": ["ps4"]},                                # bad id: skipped
+        {"titleId": "EVIL00001", "consoles": ["ps4"], "cover": "http://192.168.1.1/x.png",
+         "name": {"x": 1}, "latest": "junk"},                                     # odd types: no crash
+        "junk"]}
+    items = {i["id"]: i for i in S.parse_web_catalog(data, "https://pkg-zone.com")}
+    assert set(items) == {"UDAT99998", "EVIL00001"}
+    u = items["UDAT99998"]
+    assert u["package"] == "https://pkg-zone.com/download/ps4/UDAT99998/latest"
+    assert u["image"] == "https://pkg-zone.com/images/UDAT99998/cover.png" and u["version"] == "2.05"
+    assert items["EVIL00001"]["image"] == "" and items["EVIL00001"]["name"] == "EVIL00001"
+    with pytest.raises(S._NotWebCatalog):
+        S.parse_web_catalog([1, 2], "https://x")
+
+
+def test_store_web_catalog_then_store_db_fallback(client, base, monkeypatch, tmp_path):
+    import store as S
+    client.post("/api/config", base_url=base, json={"app": {"store_source": "https://store.example.org"}})
+    web = {"items": [{"titleId": "UDAT99998", "name": "NoBD", "consoles": ["ps4"], "latest": {"ps4": {"version": "2.05"}}}]}
+    db = tmp_path / "src.db"; _fake_catalog(db)
+    mode = {"web": True}
+
+    def fake_fetch(url, tmp):
+        if url.endswith("/api/v1/catalog"):
+            if not mode["web"]:
+                raise S.urllib.error.HTTPError(url, 404, "not found", {}, None)
+            tmp.write_bytes(json.dumps(web).encode())
+        else:
+            tmp.write_bytes(db.read_bytes())
+    monkeypatch.setattr(S, "_fetch", fake_fetch)
+    r = client.get("/api/store?refresh=1", base_url=base).get_json()
+    assert r["ok"] and [i["id"] for i in r["items"]] == ["UDAT99998"]
+    mode["web"] = False                                                   # a source with only a store.db
+    r = client.get("/api/store?refresh=1", base_url=base).get_json()
+    assert r["ok"] and {i["id"] for i in r["items"]} == {"APOL00004", "GOOD0001"}
+    assert not S._json_path().exists()
+    client.post("/api/config", base_url=base, json={"app": {"store_source": ""}})
+    S._db_path().unlink(missing_ok=True)
+
+
 def test_store_source_validation(client, base):
     assert not client.post("/api/config", base_url=base, json={"app": {"store_source": "file:///etc"}}).get_json()["ok"]
     assert client.post("/api/config", base_url=base, json={"app": {"store_source": "https://example.org/store"}}).get_json()["ok"]

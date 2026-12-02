@@ -733,7 +733,7 @@
           Needed for auto-send and automatic save backups; otherwise the dashboard stops when you close its page.</span></div>
         <div class="row"><label>Notifications</label><input type="checkbox" id="app_notifications"><span class="muted">Windows notification when a backup, install or auto-send finishes, or the PS4 comes online</span>
           <button class="ghost mini" onclick="testNotify(this)">Send a test</button><span class="muted" id="notifyTestLog"></span></div>
-        <div class="row"><label>Store source</label><input type="text" id="app_store_source" placeholder="https://api.pkg-zone.com (default)" style="flex:1;min-width:0">
+        <div class="row"><label>Store source</label><input type="text" id="app_store_source" placeholder="https://pkg-zone.com (default)" style="flex:1;min-width:0">
           <span class="muted">where the homebrew catalog (store.db) comes from</span></div>
         <div class="row"><label>Updates</label><input type="checkbox" id="app_check_updates"><span class="muted">check GitHub for a newer release (only sends a request to api.github.com)</span></div>
         <div class="row"><label>Version</label><span class="mono" id="appVersion"></span><button class="ghost mini" onclick="checkUpdate(true)">Check now</button><span class="muted" id="updStatus"></span></div>
@@ -1160,6 +1160,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=40"></script>
+<script src="/static/extras.js?v=41"></script>
 </body>
 </html>
