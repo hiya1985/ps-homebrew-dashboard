@@ -146,6 +146,7 @@ DEFAULT_CONFIG = {
         "theme": "auto",         # auto / dark / light
         "lan_access": False,     # phone access: also listen on the home network (restart needed)
         "keep_running": False,   # keep running after the page is closed (auto-send, automatic backups)
+        "notifications": True,   # Windows notifications when background jobs finish
     },
     "ps4": {
         "ip": "192.168.1.100",  # set your console's IP in Settings
@@ -434,6 +435,17 @@ def api_bye():
     return jsonify({"ok": True})
 
 
+@app.post("/api/notify-test")
+def api_notify_test():
+    import notify
+    try:
+        notify.send("PS Homebrew Dashboard",
+                    "Notifications work. You will see one when a backup, install or auto-send finishes.", wait=True)
+    except Exception as e:
+        return err(f"couldn't show a notification: {e}", 500)
+    return jsonify({"ok": True})
+
+
 @app.get("/api/lifetime")
 def api_lifetime():
     return jsonify({"ok": True, "pages": lifetime.open_pages(), "seen": lifetime._state["seen"],
@@ -520,7 +532,7 @@ def _set_config():
     cfg = load_config()
     if isinstance(data.get("app"), dict):
         for k, v in data["app"].items():
-            if k in ("setup_done", "check_updates", "keep_running"):
+            if k in ("setup_done", "check_updates", "keep_running", "notifications"):
                 cfg["app"][k] = bool(v)
             elif k == "theme" and v in ("auto", "dark", "light"):
                 cfg["app"][k] = v

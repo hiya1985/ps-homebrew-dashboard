@@ -111,6 +111,16 @@ def read_log():
         return []
 
 
+def notify_user(title, text):
+    """Desktop notification, if turned on in Settings (on by default)."""
+    try:
+        if C.load_config()["app"].get("notifications", True):
+            import notify
+            notify.send(title, text)
+    except Exception:
+        pass
+
+
 def log_event(kind, text, ok=True, **extra):
     """Record something the dashboard did to the console."""
     if DATA is None:
@@ -1414,6 +1424,8 @@ class Watcher:
                 self.last = "console already online; auto-send runs on its next boot"
             elif now_up:
                 self.last = "console came online"
+                notify_user("PS4 is online", "Auto-send and automatic backups will start in a moment."
+                            if (self.enabled() or AUTOBACKUP.games()) else "The console is back on the network.")
                 threading.Thread(target=self.fire, daemon=True).start()
             elif was_up is not None:
                 self.last = "console went offline"
@@ -1433,6 +1445,7 @@ class Watcher:
                 res = send_favourite(item, wait=True, wait_timeout=120, reason="auto")
                 self.last = (f"auto-sent {item['name']}" if res["ok"]
                              else f"auto-send of {item['name']} failed: {res['error']}")
+                notify_user("Payload sent" if res["ok"] else "Payload not sent", self.last)
                 time.sleep(3)
             if AUTOBACKUP.games():
                 AUTOBACKUP.run("console started")
@@ -1518,10 +1531,12 @@ class AutoBackup:
                 SAVE_LOCK.release()
             msg = f"{done} backup{'s' if done != 1 else ''} made" + (f", {failed} failed" if failed else "")
             log_event("save", f"automatic save backup ({reason}): {msg}", ok=not failed)
+            notify_user("Save backup " + ("finished" if not failed else "had problems"), msg)
             self.status["last_result"] = msg
         except Exception as e:
             self.status["last_result"] = f"failed: {e}"
             log_event("save", f"automatic save backup ({reason}) failed: {e}", ok=False)
+            notify_user("Save backup failed", str(e)[:200])
         finally:
             self.status.update(running=False, last_run=datetime.now().isoformat(timespec="seconds"))
             self.lock.release()

@@ -868,3 +868,28 @@ def test_rename_needs_full_path(client, base, monkeypatch):
     assert not client.post("/api/ftp/op", base_url=base, json={"op": "rename", "path": "/data/a", "to": "b"}).get_json()["ok"]
     assert client.post("/api/ftp/op", base_url=base, json={"op": "rename", "path": "/data/a", "to": "/data/b"}).get_json()["ok"]
     assert ftp.renamed == [("/data/a", "/data/b")]
+
+
+# ---------------------------------------------------------------- notifications
+def test_notification_text_never_in_the_command(monkeypatch):
+    import notify as N
+    seen = {}
+    def fake_run(args, env=None, **k):
+        seen["args"], seen["env"] = args, env
+        return NS(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(N.subprocess, "run", fake_run)
+    monkeypatch.setattr(N.os, "name", "nt")
+    evil = "x'; Remove-Item C:\\ -Recurse; '"
+    N.send(evil, evil, wait=True)
+    assert evil not in " ".join(seen["args"]) and seen["env"]["PSHD_TITLE"] == evil
+
+
+def test_notifications_respect_setting(client, base, monkeypatch):
+    import notify as N
+    sent = []
+    monkeypatch.setattr(N, "send", lambda t, x, wait=False: sent.append(t))
+    client.post("/api/config", base_url=base, json={"app": {"notifications": False}})
+    F.notify_user("a", "b")
+    client.post("/api/config", base_url=base, json={"app": {"notifications": True}})
+    F.notify_user("c", "d")
+    assert sent == ["c"]

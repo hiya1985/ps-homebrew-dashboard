@@ -295,6 +295,8 @@ def api_rpi_progress():
             F.log_event("package", f"remote install of {t.get('name')} "
                                    + ("finished" if finished else f"failed (error 0x{err_code & 0xFFFFFFFF:08X})"),
                         ok=not err_code)
+            F.notify_user("Install finished" if finished else "Install failed",
+                          f"{t.get('name')}" + ("" if finished else f" (error 0x{err_code & 0xFFFFFFFF:08X})"))
         _expire()
     return jsonify({"ok": True, "task_id": tid, "name": t.get("name", ""), "total": total, "done": got,
                     "rest_sec": int(d.get("rest_sec_total") or d.get("rest_sec") or 0),
