@@ -90,6 +90,27 @@ def drop_conns(host):
         pass
 
 
+RETIRED = set()          # consoles we switched away from: no new PS4Debug connections to them
+CONSOLE_HOOKS = []       # called as hook(old_ip, new_ip) when the PS4's address changes
+
+
+def console_changed(old_ip, new_ip):
+    """The PS4 setting now points at another console (Settings, first-run
+    setup or a saved console). Everything tied to the old one stops: hooks
+    clear frozen values and memory searches, the old console is retired so a
+    running scan can't reconnect to it, and its PS4Debug slot is freed."""
+    if not old_ip or old_ip == new_ip:
+        return
+    RETIRED.add(old_ip)
+    RETIRED.discard(new_ip)
+    for hook in list(CONSOLE_HOOKS):
+        try:
+            hook(old_ip, new_ip)
+        except Exception:
+            pass
+    drop_conns(old_ip)
+
+
 def _patch_ps4debug_pool():
     """Share one persistent PS4Debug connection instead of the library's pool.
 
@@ -112,6 +133,8 @@ def _patch_ps4debug_pool():
         if _OWNERS.get(key) is me:            # nested use inside the same command block
             yield _CONNS[key]
             return
+        if self.host in RETIRED:
+            raise ConnectionError("you switched to another console; this one is no longer used")
         lock = _LOCKS.setdefault(key, asyncio.Lock())
         async with lock:
             _OWNERS[key] = me
@@ -542,7 +565,11 @@ def api_get_config():
 @app.post("/api/config")
 def api_set_config():
     with CONFIG_LOCK:            # read-modify-write as one step (theme click vs. Save)
-        return _set_config()
+        old_ip = load_config()["ps4"].get("ip")
+        resp = _set_config()
+        new_ip = load_config()["ps4"].get("ip")
+    console_changed(old_ip, new_ip)       # outside the lock: it may wait for a PS4Debug command
+    return resp
 
 
 def _set_config():

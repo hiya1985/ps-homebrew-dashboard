@@ -46,8 +46,11 @@ def init(app, ctx):
     for k in ("ftp_connect", "tgt_cfg", "err", "ps4dbg_err", "ps4debug", "load_config",
               "save_config", "parse_ls_line", "probe_port", "probe_ftp", "send_payload_blob",
               "map_name", "prot_str", "find_region", "run_async", "APP_DIR", "HOME_DIR",
-              "VERSION", "REPO", "atomic_write_json", "read_json", "CONFIG_LOCK", "drop_conns"):
+              "VERSION", "REPO", "atomic_write_json", "read_json", "CONFIG_LOCK", "drop_conns",
+              "console_changed", "RETIRED"):
         setattr(C, k, ctx[k])
+    if _forget_old_console not in ctx["CONSOLE_HOOKS"]:
+        ctx["CONSOLE_HOOKS"].append(_forget_old_console)
     DATA = Path(C.HOME_DIR) / "data"
     for sub in ("payloads", "backups", "cache/icons"):
         (DATA / sub).mkdir(parents=True, exist_ok=True)
@@ -1749,6 +1752,20 @@ def api_profiles_save():
     return api_profiles()
 
 
+def _forget_old_console(old_ip, new_ip):
+    """Another PS4: frozen values and memory searches belong to the old one.
+    Never let the freezer write them into processes on the new console."""
+    FREEZER._stop_all("stopped: you switched to another console")
+    with _scan_lock:
+        SCANS.clear()
+    try:
+        import pointers
+        with pointers._lock:
+            pointers.SESSIONS.clear()
+    except Exception:
+        pass
+
+
 @bp.post("/api/profiles/use")
 def api_profiles_use():
     pid = (request.get_json(force=True, silent=True) or {}).get("id")
@@ -1767,19 +1784,8 @@ def api_profiles_use():
             if k in slot:                                   # only known settings, same types as before
                 slot[k] = v
         C.save_config(cfg)
-    if p["target"] == "ps4" and old_ip and old_ip != slot.get("ip"):
-        # another PS4: frozen values and memory searches belong to the old one.
-        # Never let the freezer write them into processes on the new console.
-        FREEZER._stop_all("stopped: you switched to another console")
-        with _scan_lock:
-            SCANS.clear()
-        try:
-            import pointers
-            with pointers._lock:
-                pointers.SESSIONS.clear()
-        except Exception:
-            pass
-        C.drop_conns(old_ip)                               # free the old console's PS4Debug slot
+    if p["target"] == "ps4":
+        C.console_changed(old_ip, slot.get("ip"))
     log_event("console", f"switched {p['target'].upper()} to {p['name']} ({slot.get('ip')})")
     return jsonify({"ok": True, "config": cfg, "name": p["name"]})
 
@@ -2731,6 +2737,7 @@ class Freezer:
         self.writes = 0
         self._wake = threading.Event()
         self._thread = None
+        self.host, self.port = None, 744
 
     def state(self):
         with self.lock:
@@ -2747,7 +2754,10 @@ class Freezer:
                     items.append((it["id"], int(it["pid"]), int(it["addr"], 16), encode_value(it["type"], it["value"])))
                 except Exception as e:
                     bad[it["id"]] = str(e)
+        ps4 = C.tgt_cfg("ps4")
         with self.lock:
+            # the console these values belong to; they're never written anywhere else
+            self.host, self.port = ps4["ip"], int(ps4.get("ps4debug_port") or 744)
             self.items = items
             keep = {i[0] for i in items}
             self.errors = {k: v for k, v in self.errors.items() if k in keep}
@@ -2761,14 +2771,17 @@ class Freezer:
         while True:
             with self.lock:
                 items = list(self.items)
+                host, port = self.host, self.port
             if not items:
                 self._wake.wait(5)
                 self._wake.clear()
                 continue
+            if not self._same_console(host):
+                continue
             try:
                 # one short turn on the shared connection per cycle, so other
                 # requests get in between (PS4Debug serves one client at a time)
-                C.run_async(self._cycle(items), 5)
+                C.run_async(self._cycle(items, host, port), 5)
                 self.timeouts = 0
             except (TimeoutError, asyncio.TimeoutError) as e:
                 # usually just a long read/scan holding the shared connection;
@@ -2791,6 +2804,14 @@ class Freezer:
                                f"Check the PID and freeze again.")
                 time.sleep(2)
             time.sleep(self.INTERVAL)
+
+    def _same_console(self, host):
+        """False (and everything unfrozen) once the PS4 setting points at
+        another console, however it was changed."""
+        if host == C.tgt_cfg("ps4")["ip"]:
+            return True
+        self._stop_all("stopped: you switched to another console")
+        return False
 
     def _stop_all(self, why):
         # Same lock order as cheats update/delete (_cheat_lock, then self.lock),
@@ -2820,8 +2841,8 @@ class Freezer:
             except Exception:
                 pass
 
-    async def _cycle(self, items):
-        ps4 = C.ps4debug.PS4Debug(C.tgt_cfg("ps4")["ip"], int(C.tgt_cfg("ps4").get("ps4debug_port") or 744))
+    async def _cycle(self, items, host, port):
+        ps4 = C.ps4debug.PS4Debug(host, port)
         async with ps4.pool.get_socket() as (r, w):
             for cid, pid, addr, blob in items:
                 st = await ps4.write_memory(pid, addr, blob, reader=r, writer=w)

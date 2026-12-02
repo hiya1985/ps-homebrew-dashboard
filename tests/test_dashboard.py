@@ -1166,13 +1166,56 @@ def test_image_filter_refuses_parser_tricks():
 def test_console_switch_stops_freezes_and_frees_old_connection(client, base, monkeypatch):
     (F.DATA / "profiles.json").unlink(missing_ok=True)
     dropped = []
-    monkeypatch.setattr(F.C, "drop_conns", lambda host: dropped.append(host))
+    monkeypatch.setattr(A, "drop_conns", lambda host: dropped.append(host))
     client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.1"}})
     client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": "A"})
     client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.2"}})
     b = client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": "B"}).get_json()["profiles"]
+    dropped.clear()
     F.FREEZER.items = [("c", 1, 16, b"\1")]
     F.SCANS["s"] = {"created": 0}
     client.post("/api/profiles/use", base_url=base, json={"id": next(p["id"] for p in b if p["name"] == "A")})
     assert F.FREEZER.items == [] and not F.SCANS and dropped == ["10.0.0.2"]
+    assert "10.0.0.2" in A.RETIRED and "10.0.0.1" not in A.RETIRED
     (F.DATA / "profiles.json").unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 4 fixes
+@pytest.fixture(autouse=True)
+def _no_retired_consoles():
+    yield
+    A.RETIRED.clear()
+
+
+def test_settings_ip_change_forgets_old_console(client, base, monkeypatch):
+    dropped = []
+    monkeypatch.setattr(A, "drop_conns", lambda host: dropped.append(host))
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.1"}})
+    dropped.clear()
+    F.FREEZER.items = [("c", 1, 16, b"\1")]
+    F.SCANS["s"] = {"created": 0}
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.3"}})
+    assert F.FREEZER.items == [] and not F.SCANS and dropped == ["10.0.0.1"] and "10.0.0.1" in A.RETIRED
+    client.post("/api/config", base_url=base, json={"app": {"theme": "dark"}})    # no IP change: nothing
+    assert dropped == ["10.0.0.1"]
+
+
+def test_freezer_never_writes_to_another_console(client, base):
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.1"}})
+    F.FREEZER.host = "10.0.0.9"                    # values frozen on another console
+    F.FREEZER.items = [("c", 1, 16, b"\1")]
+    assert not F.FREEZER._same_console(F.FREEZER.host)
+    assert F.FREEZER.items == [] and "switched" in F.FREEZER.errors["c"]
+    assert F.FREEZER._same_console("10.0.0.1")
+
+
+def test_retired_console_is_not_reconnected():
+    if A.ps4debug is None:
+        pytest.skip("ps4debug not installed")
+    A.RETIRED.add("10.9.9.9")
+
+    async def use():
+        async with A.ps4debug.PS4Debug("10.9.9.9", 744).pool.get_socket():
+            pass
+    with pytest.raises(ConnectionError):
+        A.run_async(use(), 5)
