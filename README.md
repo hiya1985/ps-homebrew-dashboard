@@ -23,7 +23,7 @@ For offline use only; don't use the memory editor in online games.
 | Captures: screenshots and videos per game, full-size viewer, download | ✅ | — | FTP |
 | Package browser + upload to `/data/pkg` (firmware check, progress, cancel) | ✅ | ✅ | FTP |
 | Install packages straight from this PC (with Remote Package Installer on the PS4) | ✅ | — | RPI, port 12800 |
-| Homebrew store: browse a catalog and install on the PS4 | ✅ | — | store.db + RPI |
+| Homebrew store: browse a catalog and install on the PS4 | ✅† | — | store.db + RPI |
 | GoldHEN plugins: turn on/off per game, add, remove | ✅ | — | `plugins.ini` over FTP |
 | Live kernel log (klog) with filter and save | ✅ | ✅ | port 3232 / 9081 |
 | Tools page: where to get common homebrew (`tools.json`), add payloads to favourites, add your own | ✅ | ✅ | links |
@@ -40,6 +40,11 @@ For offline use only; don't use the memory editor in online games.
 | Desktop notifications when backups, installs or auto-send finish | ✅ | ✅ | Windows notifications |
 
 \* auto-send is PS4 only.
+
+† The default catalog source (`https://api.pkg-zone.com`) is currently behind a
+Cloudflare bot check and refuses downloads from the dashboard ("HTTP Error 403:
+Forbidden" when you press Load catalog). Until that changes, enter another store
+address that serves a `store.db` (Settings → Store source).
 
 ## Screenshots
 
