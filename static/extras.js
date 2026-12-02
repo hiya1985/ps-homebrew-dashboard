@@ -387,7 +387,7 @@ async function setupFinish(save){
 }
 
 window.onConfig = () => {
-  applyTheme();
+  applyTheme(); loadProfiles();
   api("/api/config").then(r => { if(r.version){ $("verLabel").textContent = "v" + r.version; $("appVersion").textContent = "v" + r.version; } });
   checkUpdate();
   if(!CFG.app.setup_done) openSetup();
@@ -463,6 +463,45 @@ async function refindCheat(id, btn){
   $("cheatMsg").textContent = r.ok ? r.message : "error: "+r.error;
   loadCheats(true);
 }
+
+// ============================================================ SAVED CONSOLES
+let PROFILES = [];
+async function loadProfiles(){ const r = await api("/api/profiles"); if(r.ok){ PROFILES = r.profiles; renderConsoleSel(); } }
+function renderConsoleSel(){
+  if(!CFG) return;
+  const mine = PROFILES.filter(p => p.target === TARGET), active = mine.find(p => p.active);
+  $("consoleSel").innerHTML = (active ? "" : `<option value="" selected>${TARGET.toUpperCase()} @ ${H(CFG[TARGET].ip)} (not saved)</option>`)
+    + mine.map(p => `<option value="${H(p.id)}" ${p.active ? "selected" : ""}>${H(p.name)} · ${H(p.ip)}</option>`).join("")
+    + `<option value="__save">＋ Save this console…</option>`
+    + (mine.length ? `<option value="__del">✕ Remove a saved console…</option>` : "");
+}
+async function consoleChosen(sel){
+  const v = sel.value;
+  if(v === "__save"){
+    const name = prompt(`Name for this ${TARGET.toUpperCase()} (${CFG[TARGET].ip}), e.g. "Living room PS4":`);
+    if(name && name.trim()){ const r = await postJSON("/api/profiles/save", {target:TARGET, name:name.trim()}); if(!r.ok) alert("error: "+r.error); else PROFILES = r.profiles; }
+    renderConsoleSel(); return;
+  }
+  if(v === "__del"){
+    const mine = PROFILES.filter(p => p.target === TARGET);
+    const pick = prompt("Remove which saved console? Type its name:\n\n" + mine.map(p => "• " + p.name).join("\n"));
+    const p = mine.find(x => pick && x.name.toLowerCase() === pick.trim().toLowerCase());
+    if(p){ const r = await postJSON("/api/profiles/delete", {id:p.id}); if(r.ok) PROFILES = r.profiles; }
+    else if(pick) alert("No saved console called “" + pick + "”.");
+    renderConsoleSel(); return;
+  }
+  if(!v){ renderConsoleSel(); return; }
+  const r = await postJSON("/api/profiles/use", {id:v});
+  if(!r.ok){ alert("error: "+r.error); renderConsoleSel(); return; }
+  CFG = r.config; updateTargetInfo(); $("payloadPort").value = CFG[TARGET].payload_port;
+  GAMES = []; CAPS_TARGET = null;                 // another console: reload its games and captures
+  await loadProfiles();
+  document.querySelector("nav button.on").click();  // refresh the page being viewed
+}
+(() => {   // keep the menu in step with the PS4/PS5 switch and saved settings
+  const _uti = updateTargetInfo;
+  updateTargetInfo = function(){ _uti(); renderConsoleSel(); };
+})();
 
 // ============================================================ PAGE LIFETIME
 // The dashboard stops when its last page is closed (unless "Keep running in

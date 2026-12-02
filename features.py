@@ -1609,6 +1609,83 @@ def api_payloads_watch():
 
 
 # =============================================================================
+# saved consoles (more than one PS4 / PS5)
+# =============================================================================
+# The PS4 and PS5 slots in config.json are "the console in use". A saved
+# console is a named copy of a slot; switching copies it back into the slot.
+_prof_lock = threading.Lock()
+
+
+def _profiles():
+    d = C.read_json(DATA / "profiles.json", [], expect=list)
+    return [p for p in d if isinstance(p, dict) and p.get("target") in ("ps4", "ps5") and isinstance(p.get("settings"), dict)]
+
+
+def _same(a, b):
+    keys = ("ip", "ftp_port", "payload_port", "ps4debug_port", "debug_port")
+    return all(a.get(k) == b.get(k) for k in keys)
+
+
+@bp.get("/api/profiles")
+def api_profiles():
+    cfg = C.load_config()
+    out = []
+    for p in _profiles():
+        out.append({"id": p["id"], "name": p["name"], "target": p["target"], "ip": p["settings"].get("ip", ""),
+                    "active": _same(p["settings"], cfg[p["target"]])})
+    return jsonify({"ok": True, "profiles": out})
+
+
+@bp.post("/api/profiles/save")
+def api_profiles_save():
+    """Save the console currently in use (PS4 or PS5 slot) under a name."""
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get("target")
+    name = str(data.get("name", "")).strip()[:40]
+    if target not in ("ps4", "ps5") or not name:
+        return err("give the console a name")
+    settings = dict(C.load_config()[target])
+    with _prof_lock:
+        profs = _profiles()
+        same = next((p for p in profs if p["name"].lower() == name.lower() and p["target"] == target), None)
+        if same:
+            same["settings"] = settings                   # update a console saved under this name
+        else:
+            profs.append({"id": uuid.uuid4().hex[:8], "name": name, "target": target, "settings": settings})
+        C.atomic_write_json(DATA / "profiles.json", profs)
+    return api_profiles()
+
+
+@bp.post("/api/profiles/use")
+def api_profiles_use():
+    pid = (request.get_json(force=True, silent=True) or {}).get("id")
+    p = next((x for x in _profiles() if x["id"] == pid), None)
+    if not p:
+        return err("not found", 404)
+    try:
+        ipaddress.ip_address(str(p["settings"].get("ip", "")))
+    except ValueError:
+        return err("this saved console has no valid IP")
+    with C.CONFIG_LOCK:
+        cfg = C.load_config()
+        slot = cfg[p["target"]]
+        for k, v in p["settings"].items():
+            if k in slot:                                   # only known settings, same types as before
+                slot[k] = v
+        C.save_config(cfg)
+    log_event("console", f"switched {p['target'].upper()} to {p['name']} ({slot.get('ip')})")
+    return jsonify({"ok": True, "config": cfg, "name": p["name"]})
+
+
+@bp.post("/api/profiles/delete")
+def api_profiles_delete():
+    pid = (request.get_json(force=True, silent=True) or {}).get("id")
+    with _prof_lock:
+        C.atomic_write_json(DATA / "profiles.json", [p for p in _profiles() if p["id"] != pid])
+    return api_profiles()
+
+
+# =============================================================================
 # captures (screenshots and videos)
 # =============================================================================
 # The console stores captures as

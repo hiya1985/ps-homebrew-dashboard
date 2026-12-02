@@ -893,3 +893,19 @@ def test_notifications_respect_setting(client, base, monkeypatch):
     client.post("/api/config", base_url=base, json={"app": {"notifications": True}})
     F.notify_user("c", "d")
     assert sent == ["c"]
+
+
+# ---------------------------------------------------------------- saved consoles
+def test_saved_consoles_switch(client, base):
+    (F.DATA / "profiles.json").unlink(missing_ok=True)
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.1"}})
+    client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": "Living room"})
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.2"}})
+    r = client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": "Bedroom"}).get_json()
+    assert [(p["name"], p["active"]) for p in r["profiles"]] == [("Living room", False), ("Bedroom", True)]
+    lr = r["profiles"][0]["id"]
+    assert client.post("/api/profiles/use", base_url=base, json={"id": lr}).get_json()["config"]["ps4"]["ip"] == "10.0.0.1"
+    r = client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": "living ROOM"}).get_json()
+    assert len(r["profiles"]) == 2                                   # same name (any case) updates, no duplicate
+    assert not client.post("/api/profiles/save", base_url=base, json={"target": "ps4", "name": ""}).get_json()["ok"]
+    (F.DATA / "profiles.json").unlink(missing_ok=True)
