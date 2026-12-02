@@ -905,8 +905,22 @@ def api_ftp_upload():
     except Exception as e:
         return err(f"FTP connect failed: {str(e) or type(e).__name__} "
                    f"(trying {c['ip']}:{c['ftp_port']})", 502)
-    dest = path.rstrip("/") + "/" + f.filename
+    # relpath: "folder/sub/file.txt" when a whole folder is uploaded (dragged or picked)
+    rel = (request.form.get("relpath") or f.filename or "").replace("\\", "/").strip("/")
+    parts = rel.split("/")
+    if not rel or any(p in ("", ".", "..") for p in parts):
+        ftp.close()
+        return err("bad file name")
+    base = path.rstrip("/")
+    dest = base + "/" + rel
     try:
+        acc = base
+        for p in parts[:-1]:                       # create the folders of a folder upload
+            acc += "/" + p
+            try:
+                ftp.mkd(acc)
+            except ftplib.error_perm:
+                pass                               # already there
         ftp.storbinary(f"STOR {dest}", f.stream)
         return jsonify({"ok": True, "dest": dest})
     except Exception as e:
@@ -918,15 +932,91 @@ def api_ftp_upload():
             pass
 
 
+TEXT_MAX = 512 * 1024
+
+
+@app.get("/api/ftp/text")
+def api_ftp_text():
+    """Read a small text file from the console (for viewing/editing)."""
+    target, path = request.args.get("target", "ps4"), request.args.get("path", "")
+    if not path.startswith("/"):
+        return err("missing path")
+    try:
+        ftp = ftp_connect(tgt_cfg(target))
+    except Exception as e:
+        return err(f"FTP connect failed: {e}", 502)
+    try:
+        try:
+            size = ftp.size(path)
+        except ftplib.all_errors:
+            size = None
+        if size is not None and size > TEXT_MAX:
+            return err(f"too big to edit here ({size // 1024} KB; the limit is {TEXT_MAX // 1024} KB). Download it instead.")
+        buf = io.BytesIO()
+        ftp.retrbinary(f"RETR {path}", buf.write)
+        data = buf.getvalue()
+        if len(data) > TEXT_MAX:
+            return err("too big to edit here. Download it instead.")
+        if b"\x00" in data[:8192]:
+            return err("that's a binary file, not text. Download it instead.")
+        try:
+            text, enc = data.decode("utf-8-sig"), "utf-8"
+        except UnicodeDecodeError:
+            text, enc = data.decode("latin-1"), "latin-1"
+        return jsonify({"ok": True, "path": path, "text": text, "encoding": enc, "size": len(data)})
+    except ftplib.error_perm as e:
+        return err(f"can't read it: {e}", 404)
+    except ftplib.all_errors as e:
+        return err(f"FTP error: {e}", 502)
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            ftp.close()
+
+
+@app.post("/api/ftp/text")
+def api_ftp_text_save():
+    data = request.get_json(force=True, silent=True) or {}
+    path, text = str(data.get("path", "")), data.get("text")
+    enc = "latin-1" if data.get("encoding") == "latin-1" else "utf-8"
+    if not path.startswith("/") or not isinstance(text, str):
+        return err("missing path or text")
+    try:
+        blob = text.encode(enc)
+    except UnicodeEncodeError:
+        blob = text.encode("utf-8")
+    if len(blob) > TEXT_MAX:
+        return err("too big")
+    try:
+        ftp = ftp_connect(tgt_cfg(data.get("target", "ps4")))
+    except Exception as e:
+        return err(f"FTP connect failed: {e}", 502)
+    try:
+        ftp.storbinary(f"STOR {path}", io.BytesIO(blob))
+        features.log_event("file", f"edited {path} ({len(blob)} bytes)")
+        return jsonify({"ok": True, "size": len(blob)})
+    except ftplib.all_errors as e:
+        return err(f"save failed: {e}", 502)
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            ftp.close()
+
+
 @app.post("/api/ftp/op")
 def api_ftp_op():
-    """delete file, remove dir, or make dir."""
+    """delete file, remove dir, make dir, or rename/move (op=rename, to=new path)."""
     data = request.get_json(force=True, silent=True) or {}
     target = data.get("target", "ps4")
     op = data.get("op")
     path = data.get("path")
-    if not path or op not in ("delete", "rmdir", "mkdir"):
-        return err("need op in {delete,rmdir,mkdir} and a path")
+    dest = str(data.get("to") or "").strip()
+    if not path or op not in ("delete", "rmdir", "mkdir", "rename"):
+        return err("need op in {delete,rmdir,mkdir,rename} and a path")
+    if op == "rename" and (not dest.startswith("/") or dest.rstrip("/") == str(path).rstrip("/")):
+        return err("give the new full path, starting with /")
     try:
         c = tgt_cfg(target)
     except ValueError as e:
@@ -941,6 +1031,10 @@ def api_ftp_op():
             ftp.delete(path)
         elif op == "rmdir":
             ftp.rmd(path)
+        elif op == "rename":
+            ftp.rename(path, dest)                 # RNFR/RNTO: rename, or move to another folder
+            features.log_event("file", f"renamed {path} -> {dest}")
+            return jsonify({"ok": True, "op": op, "path": path, "to": dest})
         else:
             ftp.mkd(path)
         return jsonify({"ok": True, "op": op, "path": path})

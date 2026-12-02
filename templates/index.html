@@ -85,6 +85,7 @@
   .searchrow input[type=search]{min-width:260px}
   .abgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 14px}
   .abg{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--txt);min-width:0}
+  .dropzone{border:2px dashed var(--accent);border-radius:12px;padding:22px;text-align:center;margin:8px 0;color:var(--txt);background:var(--navon)}
   .capgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
   .cap{background:var(--panel2);border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer}
   .cap img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:var(--imgbg)}
@@ -313,9 +314,12 @@
           <button class="ghost" onclick="listDir(document.getElementById('pathBox').value)">Go</button>
           <button class="ghost" onclick="mkdirPrompt()">New folder</button>
           <label style="min-width:auto">Upload</label>
-          <input type="file" id="uploadFile">
-          <button class="ghost" onclick="uploadHere()">Upload here</button>
+          <input type="file" id="uploadFile" multiple>
+          <button class="ghost" onclick="uploadHere()">Upload files</button>
+          <input type="file" id="uploadFolder" webkitdirectory multiple class="hidden" onchange="uploadFiles([...this.files].map(f=>({file:f, rel:f.webkitRelativePath||f.name})))">
+          <button class="ghost" onclick="$('uploadFolder').click()">Upload a folder…</button>
         </div>
+        <div class="dropzone hidden" id="dropZone">Drop files or folders here to upload them to <b id="dropDest"></b></div>
         <div class="row searchrow">
           <input type="search" id="fileSearch" placeholder="🔍 Filter this folder… (Enter = search all subfolders, * and ? wildcards)" autocomplete="off" oninput="filterFiles()" style="flex:1;min-width:260px">
           <button class="act" id="deepSearchBtn" onclick="deepSearch()" title="Search every folder under the current path on the console">Search subfolders</button>
@@ -327,6 +331,19 @@
         <div class="log" id="ftpLog"></div>
       </div>
     </section>
+
+    <div class="overlay hidden" id="textEditor">
+      <div class="dialog" style="max-width:900px">
+        <h2 id="teTitle" style="font-size:15px;word-break:break-all"></h2>
+        <div class="step" id="teInfo"></div>
+        <textarea id="teText" spellcheck="false" style="width:100%;height:55vh;resize:vertical;min-width:0"></textarea>
+        <div class="row" style="margin-top:10px;justify-content:flex-end">
+          <span class="muted" id="teLog" style="margin-right:auto"></span>
+          <button class="ghost" onclick="closeEditor()" style="padding:8px 14px;border-radius:8px;cursor:pointer">Close</button>
+          <button class="act" id="teSave" onclick="saveEditor()">Save to console</button>
+        </div>
+      </div>
+    </div>
 
     <!-- DEBUG -->
     <section id="view-debug" class="hidden">
@@ -772,7 +789,9 @@ function fileRow(e, full, where){
   return "<tr><td class='fname' data-act='"+(e.type==="dir"?"open":"dl")+"' data-p=\""+p+"\">"+icon+escH(e.name)
     +(where?"<div class='where'>"+escH(where)+"</div>":"")+"</td>"
     +"<td>"+e.type+"</td><td>"+(e.type==="file"?fmtBytes(e.size):"")+"</td><td style='font-family:var(--mono);font-size:11px'>"+escH(e.perms)+"</td>"
-    +"<td>"+(e.type==="file"?"<button class='ghost' data-act='dl' data-p=\""+p+"\" title='Download'>↓</button> ":"")
+    +"<td style='white-space:nowrap'>"+(e.type==="file"?"<button class='ghost' data-act='dl' data-p=\""+p+"\" title='Download'>↓</button> ":"")
+    +(e.type==="file"&&e.size<=524288?"<button class='ghost' data-act='edit' data-p=\""+p+"\" title='View / edit as text'>📝</button> ":"")
+    +"<button class='ghost' data-act='mv' data-p=\""+p+"\" title='Rename or move'>✎</button> "
     +(where?"<button class='ghost' data-act='open' data-p=\""+escH(where)+"\" title='Open containing folder'>📂</button> ":"")
     +"<button class='ghost danger' data-act='rm' data-t='"+e.type+"' data-p=\""+p+"\" title='Delete'>✕</button></td></tr>";
 }
@@ -780,7 +799,77 @@ $("fileRows").addEventListener("click",ev=>{
   const el=ev.target.closest("[data-act]"); if(!el)return;
   const p=el.dataset.p, a=el.dataset.act;
   if(a==="open") listDir(p); else if(a==="dl") dl(p); else if(a==="rm") rm(p, el.dataset.t);
+  else if(a==="mv") renamePath(p); else if(a==="edit") openEditor(p);
 });
+// rename: a plain name renames in place; a path starting with / moves it
+async function renamePath(path){
+  const dir=path.slice(0, path.lastIndexOf("/")) || "/", name=path.slice(path.lastIndexOf("/")+1);
+  const ans=prompt("New name, or a full path starting with / to move it:", name); if(!ans || ans===name) return;
+  const to=ans.startsWith("/") ? ans : (dir==="/" ? "" : dir)+"/"+ans;
+  if(ans.includes("..")){ $("ftpLog").textContent="'..' isn't allowed"; return; }
+  const r=await api("/api/ftp/op",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target:TARGET,op:"rename",path,to})});
+  $("ftpLog").textContent=r.ok?("renamed → "+to):("error: "+r.error);
+  listDir($("pathBox").value);
+}
+// text editor for small files (configs, .ini, logs)
+let TE=null;
+const RISKY=p=>!/^\/(data|user|mnt\/usb\d*|mnt\/ext\d*)\//.test(p);
+async function openEditor(path){
+  const r=await api("/api/ftp/text?target="+TARGET+"&path="+encodeURIComponent(path));
+  if(!r.ok){ $("ftpLog").textContent="error: "+r.error; return; }
+  TE={path, encoding:r.encoding, original:r.text};
+  $("teTitle").textContent=path; $("teText").value=r.text; $("teLog").textContent="";
+  $("teInfo").textContent=fmtBytes(r.size)+" · "+r.encoding+(RISKY(path)?" · system file: be careful, a bad edit here can stop the console from booting":"");
+  $("textEditor").classList.remove("hidden"); $("teText").focus();
+}
+async function saveEditor(){
+  if(!TE) return;
+  if(RISKY(TE.path) && !confirm(TE.path+" is outside /data and /user. A wrong change to a system file can stop the console from booting.\n\nSave anyway?")) return;
+  $("teSave").disabled=true;
+  try{
+    const r=await api("/api/ftp/text",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target:TARGET,path:TE.path,text:$("teText").value,encoding:TE.encoding})});
+    $("teLog").textContent=r.ok?("saved ("+fmtBytes(r.size)+")"):("error: "+r.error);
+    if(r.ok) TE.original=$("teText").value;
+  }finally{ $("teSave").disabled=false; }
+}
+function closeEditor(){
+  if(TE && $("teText").value!==TE.original && !confirm("Close without saving your changes?")) return;
+  $("textEditor").classList.add("hidden"); TE=null;
+}
+// several files, or whole folders (picked or dropped), one at a time
+async function uploadFiles(items){
+  if(!items.length) return;
+  const base=$("pathBox").value; let done=0, failed=0;
+  for(const it of items){
+    $("ftpLog").textContent=`uploading ${done+failed+1} of ${items.length}: ${it.rel}…`;
+    const fd=new FormData(); fd.append("file",it.file); fd.append("relpath",it.rel); fd.append("target",TARGET); fd.append("path",base);
+    const r=await api("/api/ftp/upload",{method:"POST",body:fd});
+    if(r.ok) done++; else { failed++; $("ftpLog").textContent=`error on ${it.rel}: ${r.error}`; }
+  }
+  $("ftpLog").textContent=`uploaded ${done} file${done==1?"":"s"} to ${base}`+(failed?` · ${failed} failed`:"");
+  listDir(base);
+}
+async function filesFromDrop(dt){
+  const out=[], walk=async (entry, prefix)=>{
+    if(entry.isFile){ out.push({file:await new Promise((ok,no)=>entry.file(ok,no)), rel:prefix+entry.name}); return; }
+    if(entry.isDirectory){
+      const rd=entry.createReader(); let batch;
+      do{ batch=await new Promise((ok,no)=>rd.readEntries(ok,no)); for(const e of batch) await walk(e, prefix+entry.name+"/"); }while(batch.length);
+    }
+  };
+  const entries=[...dt.items].map(i=>i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if(entries.length){ for(const e of entries) await walk(e, ""); }
+  else for(const f of dt.files) out.push({file:f, rel:f.name});
+  return out;
+}
+(()=>{
+  const card=$("view-files"); let depth=0;
+  const show=on=>{ $("dropZone").classList.toggle("hidden",!on); $("dropDest").textContent=$("pathBox").value; };
+  card.addEventListener("dragenter",e=>{ if([...e.dataTransfer.types].includes("Files")){ e.preventDefault(); depth++; show(true); } });
+  card.addEventListener("dragover",e=>{ if([...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
+  card.addEventListener("dragleave",()=>{ if(--depth<=0){ depth=0; show(false); } });
+  card.addEventListener("drop",async e=>{ e.preventDefault(); depth=0; show(false); uploadFiles(await filesFromDrop(e.dataTransfer)); });
+})();
 async function listDir(path){
   stopSearch();
   $("pathBox").value=path;
@@ -873,12 +962,9 @@ async function mkdirPrompt(){
   listDir(base);
 }
 async function uploadHere(){
-  const f=$("uploadFile").files[0]; if(!f){ $("ftpLog").textContent="pick a file"; return; }
-  const fd=new FormData(); fd.append("file",f); fd.append("target",TARGET); fd.append("path",$("pathBox").value);
-  $("ftpLog").textContent="uploading "+f.name+" …";
-  const r=await api("/api/ftp/upload",{method:"POST",body:fd});
-  $("ftpLog").textContent=r.ok?("uploaded -> "+r.dest):("error: "+r.error);
-  listDir($("pathBox").value);
+  const files=[...$("uploadFile").files]; if(!files.length){ $("ftpLog").textContent="pick one or more files"; return; }
+  await uploadFiles(files.map(f=>({file:f, rel:f.name})));
+  $("uploadFile").value="";
 }
 
 // DEBUG (PS4)

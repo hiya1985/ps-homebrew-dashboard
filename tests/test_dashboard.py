@@ -822,3 +822,49 @@ def test_request_counting_normal_and_streams(client, base):
     import gc; gc.collect()
     assert L._state["inflight"] == 0
     L._reset()
+
+
+# ---------------------------------------------------------------- file manager
+class FakeFTPStore:
+    """Tiny in-memory FTP server stand-in for the file manager endpoints."""
+    def __init__(self, files=None):
+        self.files, self.dirs, self.renamed = dict(files or {}), set(), []
+    def storbinary(self, cmd, f): self.files[cmd[5:]] = f.read()
+    def mkd(self, p):
+        if p in self.dirs: raise F.ftplib.error_perm("550 exists")
+        self.dirs.add(p)
+    def size(self, p): return len(self.files[p])
+    def retrbinary(self, cmd, cb): cb(self.files[cmd[5:]])
+    def rename(self, a, b): self.renamed.append((a, b))
+    def quit(self): pass
+    def close(self): pass
+
+
+def test_folder_upload_and_bad_names(client, base, monkeypatch):
+    import io
+    ftp = FakeFTPStore()
+    monkeypatch.setattr(A, "ftp_connect", lambda c: ftp)
+    r = client.post("/api/ftp/upload", base_url=base, data={"target": "ps4", "path": "/data", "relpath": "a/b/c.txt",
+                                                           "file": (io.BytesIO(b"hi"), "c.txt")}).get_json()
+    assert r["ok"] and ftp.files["/data/a/b/c.txt"] == b"hi" and {"/data/a", "/data/a/b"} <= ftp.dirs
+    for bad in ("../x.txt", "a/../../x", "/abs.txt", "a//b"):
+        r = client.post("/api/ftp/upload", base_url=base, data={"target": "ps4", "path": "/data", "relpath": bad,
+                                                               "file": (io.BytesIO(b"x"), "x")}).get_json()
+        assert not r["ok"] or bad == "/abs.txt"           # a leading / is just stripped
+
+
+def test_text_view_edit_and_binary(client, base, monkeypatch):
+    ftp = FakeFTPStore({"/data/a.ini": b"key=1\n", "/data/b.bin": b"\x00\x01"})
+    monkeypatch.setattr(A, "ftp_connect", lambda c: ftp)
+    assert client.get("/api/ftp/text?target=ps4&path=/data/a.ini", base_url=base).get_json()["text"] == "key=1\n"
+    assert "binary" in client.get("/api/ftp/text?target=ps4&path=/data/b.bin", base_url=base).get_json()["error"]
+    assert client.post("/api/ftp/text", base_url=base, json={"path": "/data/a.ini", "text": "key=2\n"}).get_json()["ok"]
+    assert ftp.files["/data/a.ini"] == b"key=2\n"
+
+
+def test_rename_needs_full_path(client, base, monkeypatch):
+    ftp = FakeFTPStore()
+    monkeypatch.setattr(A, "ftp_connect", lambda c: ftp)
+    assert not client.post("/api/ftp/op", base_url=base, json={"op": "rename", "path": "/data/a", "to": "b"}).get_json()["ok"]
+    assert client.post("/api/ftp/op", base_url=base, json={"op": "rename", "path": "/data/a", "to": "/data/b"}).get_json()["ok"]
+    assert ftp.renamed == [("/data/a", "/data/b")]
