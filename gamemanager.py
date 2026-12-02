@@ -86,6 +86,8 @@ def _vt(v):
 def api_games_updates():
     """Ask Sony's update server about each installed PS4 game (CUSA IDs only)."""
     data = request.get_json(force=True, silent=True) or {}
+    if data.get("target", "ps4") != "ps4":
+        return F.err("the update check is for PS4 games")
     games = [g for g in data.get("games", []) if isinstance(g, dict) and PS4_ID.match(str(g.get("id", "")))][:300]
     if not games:
         return jsonify({"ok": True, "results": {}})
@@ -119,6 +121,8 @@ def api_games_updates():
 def api_games_uninstall():
     """Uninstall a game, or only its update, with Remote Package Installer."""
     data = request.get_json(force=True, silent=True) or {}
+    if data.get("target", "ps4") != "ps4":            # RPI runs on the PS4; never act on the wrong console
+        return F.err("uninstalling is only available for the PS4")
     tid, what = str(data.get("id", "")), data.get("what")
     if not re.fullmatch(r"[A-Z]{4}\d{5}", tid) or what not in ("game", "patch"):
         return F.err("pick a game and what to remove")

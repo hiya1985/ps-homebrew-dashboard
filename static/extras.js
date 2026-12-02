@@ -52,8 +52,8 @@ function renderGames(){
           <button class="ghost" onclick="openSaves(${A(g.id)})">Saves${g.saves.length ? "" : " (none)"}</button>
           <button class="ghost" onclick="openFolder(${A('/user/app/'+g.id)})">Files</button>
           ${g.saves.length ? `<button class="ghost" onclick="openFolder(${A('/user/home/'+g.saves[0]+'/savedata/'+g.id)})">Save folder</button>` : ""}
-          ${g.patch_version ? `<button class="ghost danger" onclick="uninstallGame(${A(g.id)},'patch')" title="remove only the installed update">Remove update</button>` : ""}
-          <button class="ghost danger" onclick="uninstallGame(${A(g.id)},'game')">Uninstall</button>
+          ${TARGET === "ps4" && g.patch_version ? `<button class="ghost danger" onclick="uninstallGame(${A(g.id)},'patch')" title="remove only the installed update">Remove update</button>` : ""}
+          ${TARGET === "ps4" ? `<button class="ghost danger" onclick="uninstallGame(${A(g.id)},'game')">Uninstall</button>` : ""}
         </div>
       </div>
     </div>`).join("") || "<div class='muted'>no matches</div>";
@@ -69,12 +69,13 @@ function updBadge(g){
   return `<div class="m"><span class="badge ${u.needs_fw ? "bad" : "warn"}" title="${u.needs_fw ? "this update needs firmware " + H(u.fw) + ", newer than your console's" : "download it from a source you trust and install it from Packages"}">update ${H(u.latest)} available · ${SZ(u.size)}${u.fw ? " · needs fw " + H(u.fw) : ""}</span></div>`;
 }
 async function checkGameUpdates(btn){
+  if(TARGET !== "ps4"){ $("gamesSummary").textContent = "· the update check is for PS4 games"; return; }
   if(!GAMES.length) await loadGames();
   const games = GAMES.filter(g => /^CUSA\d{5}$/.test(g.id)).map(g => ({id:g.id, version:g.patch_version || g.version}));
   if(!games.length){ $("gamesSummary").textContent = "· no PS4 games to check"; return; }
   btn.disabled = true; btn.textContent = "Checking…";
   try{
-    const r = await postJSON("/api/games/updates", {games});
+    const r = await postJSON("/api/games/updates", {games, target:TARGET});
     if(!r.ok){ alert("error: " + r.error); return; }
     UPDATES = {...UPDATES, ...r.results}; renderGames();
     const n = Object.values(r.results).filter(u => u.newer).length;
@@ -86,7 +87,7 @@ async function uninstallGame(id, what){
   const msg = what === "patch" ? `Remove the update of ${name}? The game stays installed at its base version.`
                                : `Uninstall ${name} (${id}) from the PS4?\n\nYour save data stays on the console; back it up first if you want a copy on this PC.`;
   if(!confirm(msg)) return;
-  const r = await postJSON("/api/games/uninstall", {id, what});
+  const r = await postJSON("/api/games/uninstall", {id, what, target:TARGET});
   if(!r.ok){ alert(r.error); return; }
   alert(what === "patch" ? `The update of ${name} was removed.` : `${name} was uninstalled.`);
   GAMES = []; loadGames(true);

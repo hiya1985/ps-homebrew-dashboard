@@ -31,7 +31,15 @@ C = F.C
 
 PLUGIN_DIR = "/data/GoldHEN/plugins"
 INI = "/data/GoldHEN/plugins.ini"
-SECTION_RE = re.compile(r"^\s*\[([A-Za-z0-9_]{1,16})\]\s*$")
+# any [..] line starts a new section (even one with a trailing comment, or a name
+# we wouldn't write ourselves), so plugins are never edited under the wrong one
+HEADER_RE = re.compile(r"^\s*\[([^\]]*)\]")
+VALID_SECTION = re.compile(r"^[A-Za-z0-9_]{1,16}$")
+
+
+def _header(line):
+    m = HEADER_RE.match(line)
+    return m[1].strip() if m else None
 NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}\.prx$")
 KLOG_PORT = {"ps4": 3232, "ps5": 9081}
 
@@ -41,10 +49,10 @@ def parse_ini(text):
     """{section: {plugin path: enabled}} plus the order sections appear in."""
     sections, order, cur = {}, [], None
     for line in text.splitlines():
-        m = SECTION_RE.match(line)
-        if m:
-            cur = m[1]
-            if cur not in sections:
+        name = _header(line)
+        if name is not None:
+            cur = name if VALID_SECTION.match(name) else None     # odd names: ignored, but still a boundary
+            if cur and cur not in sections:
                 sections[cur] = {}
                 order.append(cur)
             continue
@@ -65,10 +73,10 @@ def set_plugin(text, section, path, enabled):
     lines = text.splitlines()
     start = end = None
     for i, line in enumerate(lines):
-        m = SECTION_RE.match(line)
-        if m and start is None and m[1] == section:
+        name = _header(line)
+        if name is not None and start is None and name == section:
             start = i
-        elif m and start is not None:
+        elif name is not None and start is not None:
             end = i
             break
     if start is None:                               # new section at the end
@@ -101,7 +109,7 @@ def _read_ini(ftp):
         ftp.retrbinary(f"RETR {INI}", buf.write)
     except ftplib.error_perm:
         return ""                                   # no plugins.ini yet
-    return buf.getvalue().decode("utf-8", "replace")
+    return buf.getvalue().decode("utf-8-sig", "replace")     # a BOM would hide the first [section]
 
 
 def _backup_ini(text):

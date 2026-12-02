@@ -977,11 +977,15 @@ def api_ftp_text():
             return err("too big to edit here. Download it instead.")
         if b"\x00" in data[:8192]:
             return err("that's a binary file, not text. Download it instead.")
+        bom = data.startswith(b"\xef\xbb\xbf")
         try:
             text, enc = data.decode("utf-8-sig"), "utf-8"
         except UnicodeDecodeError:
-            text, enc = data.decode("latin-1"), "latin-1"
-        return jsonify({"ok": True, "path": path, "text": text, "encoding": enc, "size": len(data)})
+            text, enc = data.decode("latin-1"), "latin-1"     # byte-for-byte: saving gives the same bytes back
+        crlf = "\r\n" in text
+        # the browser shows (and returns) plain \n; the save puts the original endings back
+        return jsonify({"ok": True, "path": path, "text": text.replace("\r\n", "\n"), "encoding": enc,
+                        "crlf": crlf, "bom": bom, "size": len(data)})
     except ftplib.error_perm as e:
         return err(f"can't read it: {e}", 404)
     except ftplib.all_errors as e:
@@ -1000,10 +1004,18 @@ def api_ftp_text_save():
     enc = "latin-1" if data.get("encoding") == "latin-1" else "utf-8"
     if not path.startswith("/") or not isinstance(text, str):
         return err("missing path or text")
+    text = text.replace("\r\n", "\n")
+    if data.get("crlf"):
+        text = text.replace("\n", "\r\n")                  # keep the file's Windows line endings
     try:
         blob = text.encode(enc)
-    except UnicodeEncodeError:
-        blob = text.encode("utf-8")
+    except UnicodeEncodeError as e:
+        # never silently switch the file to another encoding: that would change
+        # every existing non-ASCII byte in it
+        bad = text[e.start:e.end]
+        return err(f"the character {bad!r} can't be stored in this file's encoding ({enc}). Remove it and save again.")
+    if enc == "utf-8" and data.get("bom"):
+        blob = b"\xef\xbb\xbf" + blob
     if len(blob) > TEXT_MAX:
         return err("too big")
     try:
@@ -1031,7 +1043,7 @@ def api_ftp_op():
     op = data.get("op")
     path = data.get("path")
     dest = str(data.get("to") or "").strip()
-    if not path or op not in ("delete", "rmdir", "mkdir", "rename"):
+    if not path or not str(path).startswith("/") or op not in ("delete", "rmdir", "mkdir", "rename"):
         return err("need op in {delete,rmdir,mkdir,rename} and a path")
     if op == "rename" and (not dest.startswith("/") or dest.rstrip("/") == str(path).rstrip("/")):
         return err("give the new full path, starting with /")

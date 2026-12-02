@@ -1063,3 +1063,54 @@ def test_ps5_games_list(client, base, monkeypatch):
 def test_ps5_restore_refused(client, base):
     r = client.post("/api/saves/restore", base_url=base, json={"file": "x/y/z.zip", "target": "ps5"}).get_json()
     assert not r["ok"] and "PS5" in r["error"]
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 1 fixes
+def test_uninstall_and_updates_only_for_ps4(client, base):
+    r = client.post("/api/games/uninstall", base_url=base, json={"id": "CUSA00001", "what": "game", "target": "ps5"}).get_json()
+    assert not r["ok"] and "PS4" in r["error"]
+    assert not client.post("/api/games/updates", base_url=base, json={"games": [], "target": "ps5"}).get_json()["ok"]
+
+
+def test_editor_keeps_encoding_line_endings_and_bom(client, base, monkeypatch):
+    ftp = FakeFTPStore({"/data/w.ini": b"\xef\xbb\xbfa=1\r\nb=2\r\n", "/data/l.txt": b"caf\xe9\r\n"})
+    monkeypatch.setattr(A, "ftp_connect", lambda c: ftp)
+    r = client.get("/api/ftp/text?target=ps4&path=/data/w.ini", base_url=base).get_json()
+    assert r["text"] == "a=1\nb=2\n" and r["crlf"] and r["bom"]
+    client.post("/api/ftp/text", base_url=base, json={"path": "/data/w.ini", "text": r["text"] + "c=3\n",
+                                                      "encoding": r["encoding"], "crlf": True, "bom": True})
+    assert ftp.files["/data/w.ini"] == b"\xef\xbb\xbfa=1\r\nb=2\r\nc=3\r\n"
+    r = client.get("/api/ftp/text?target=ps4&path=/data/l.txt", base_url=base).get_json()
+    assert r["encoding"] == "latin-1"
+    bad = client.post("/api/ftp/text", base_url=base, json={"path": "/data/l.txt", "text": r["text"] + "€",
+                                                            "encoding": "latin-1", "crlf": True}).get_json()
+    assert not bad["ok"] and ftp.files["/data/l.txt"] == b"caf\xe9\r\n"           # refused, file untouched
+    client.post("/api/ftp/text", base_url=base, json={"path": "/data/l.txt", "text": r["text"], "encoding": "latin-1", "crlf": True})
+    assert ftp.files["/data/l.txt"] == b"caf\xe9\r\n"                              # round trip is byte-exact
+
+
+def test_plugins_ini_odd_headers_and_bom():
+    import goldhen as G
+    ini = "[default]\n/data/GoldHEN/plugins/a.prx\n[CUSA00001] ; afr\n/data/GoldHEN/plugins/afr.prx\n[my-game]\n/data/GoldHEN/plugins/z.prx\n"
+    x = G.set_plugin(ini, "default", "/data/GoldHEN/plugins/b.prx", True)
+    s, _ = G.parse_ini(x)
+    assert s["default"] == {"/data/GoldHEN/plugins/a.prx": True, "/data/GoldHEN/plugins/b.prx": True}
+    assert s["CUSA00001"] == {"/data/GoldHEN/plugins/afr.prx": True} and "my-game" not in s
+    assert ";/data/GoldHEN/plugins/afr.prx" not in G.set_plugin(ini, "default", "/data/GoldHEN/plugins/afr.prx", False)
+
+
+def test_store_rejects_views_and_lan_images(tmp_path):
+    import sqlite3, store as S
+    p = tmp_path / "evil.db"
+    con = sqlite3.connect(p)
+    con.execute("CREATE VIEW homebrews AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT x AS id FROM c")
+    con.commit(); con.close()
+    with pytest.raises(ValueError):
+        S.read_catalog(p)
+    for url, ok in (("http://192.168.1.1/x.png", False), ("http://127.0.0.1/x", False), ("http://router.local/x", False),
+                    ("https://cdn.example.org/i.png", True), ("http://10.0.0.5/x", False)):
+        assert bool(S._http_url(url, public_only=True)) is ok
+
+
+def test_rename_needs_absolute_source(client, base):
+    assert not client.post("/api/ftp/op", base_url=base, json={"op": "rename", "path": "data/a", "to": "/data/b"}).get_json()["ok"]

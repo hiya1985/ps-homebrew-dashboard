@@ -7,6 +7,7 @@ With Remote Package Installer running, "Install on PS4" asks the console to
 download the package straight from the store; otherwise use the download
 link and the Packages page.
 """
+import ipaddress
 import json
 import re
 import sqlite3
@@ -44,27 +45,48 @@ def _db_path():
     return d / "store.db"
 
 
-def _http_url(u):
+def _http_url(u, public_only=False):
     u = str(u or "").strip()
-    return u if re.match(r"^https?://[^\s]+$", u) else ""
+    if not re.match(r"^https?://[^\s]+$", u):
+        return ""
+    if public_only:
+        # images load in your browser: never let a catalog point it at this PC or
+        # at devices on your home network (router pages, the console itself)
+        host = (urllib.parse.urlsplit(u).hostname or "").lower()
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                return ""
+        except ValueError:
+            if host in ("localhost",) or host.endswith((".local", ".localhost", ".lan", ".home", ".internal")):
+                return ""
+    return u
 
 
 def read_catalog(path):
     """Rows of the 'homebrews' table as dicts (only the columns we use)."""
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    deadline = time.time() + 5
+    # a catalog is a file from the internet: no triggers/views from it, and stop
+    # any query that runs too long (e.g. a view built to never finish)
+    con.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 10000)
     try:
-        cols = {r[1] for r in con.execute("PRAGMA table_info(homebrews)")}
-        if not cols:
+        con.execute("PRAGMA trusted_schema=OFF")
+        kind = con.execute("SELECT type FROM sqlite_master WHERE name='homebrews'").fetchone()
+        if not kind or kind[0] != "table":
             raise ValueError("not a store catalog (no 'homebrews' table)")
+        cols = {r[1] for r in con.execute("PRAGMA table_info(homebrews)")}
         sel = [f'"{src}"' if src in cols else "NULL" for src in WANT.values()]
         rows = con.execute(f"SELECT {', '.join(sel)} FROM homebrews LIMIT 5000").fetchall()
+    except sqlite3.OperationalError as e:
+        raise ValueError(f"the catalog couldn't be read ({e})")
     finally:
         con.close()
     out = []
     for r in rows:
         d = dict(zip(WANT.keys(), r))
         d = {k: ("" if v is None else str(v)) for k, v in d.items()}
-        d["image"], d["package"] = _http_url(d["image"]), _http_url(d["package"])
+        d["image"], d["package"] = _http_url(d["image"], public_only=True), _http_url(d["package"])
         d["name"] = d["name"][:120] or d["id"]
         d["desc"] = d["desc"][:600]
         if d["id"] and d["package"]:
@@ -75,21 +97,26 @@ def read_catalog(path):
 def _download(url, dest):
     req = urllib.request.Request(url, headers={"User-Agent": "ps-homebrew-dashboard"})
     tmp = dest.with_suffix(".part")
-    got = 0
-    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            got += len(chunk)
-            if got > MAX_DB:
-                raise ValueError("the catalog is unexpectedly large; stopped")
-            f.write(chunk)
-    with open(tmp, "rb") as f:
-        if f.read(16) != b"SQLite format 3\x00":
-            tmp.unlink(missing_ok=True)
-            raise ValueError("the store source didn't send a catalog database")
-    tmp.replace(dest)
+    got, deadline = 0, time.time() + 180          # a whole download, not just each read
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "wb") as f:
+            while True:
+                if time.time() > deadline:
+                    raise ValueError("the download took too long; stopped")
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > MAX_DB:
+                    raise ValueError("the catalog is unexpectedly large; stopped")
+                f.write(chunk)
+        with open(tmp, "rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                raise ValueError("the store source didn't send a catalog database")
+        read_catalog(tmp)                          # must be readable before it replaces the old one
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 @bp.get("/api/store")

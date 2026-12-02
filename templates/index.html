@@ -859,6 +859,7 @@ async function renamePath(path){
   const ans=prompt("New name, or a full path starting with / to move it:", name); if(!ans || ans===name) return;
   const to=ans.startsWith("/") ? ans : (dir==="/" ? "" : dir)+"/"+ans;
   if(ans.includes("..")){ $("ftpLog").textContent="'..' isn't allowed"; return; }
+  if((RISKY(path) || RISKY(to)) && !confirm(path+" → "+to+"\n\nThis is outside /data, /user and USB. Moving system files can stop the console from booting.\n\nContinue?")) return;
   const r=await api("/api/ftp/op",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target:TARGET,op:"rename",path,to})});
   $("ftpLog").textContent=r.ok?("renamed → "+to):("error: "+r.error);
   listDir($("pathBox").value);
@@ -869,9 +870,9 @@ const RISKY=p=>!/^\/(data|user|mnt\/usb\d*|mnt\/ext\d*)\//.test(p);
 async function openEditor(path){
   const r=await api("/api/ftp/text?target="+TARGET+"&path="+encodeURIComponent(path));
   if(!r.ok){ $("ftpLog").textContent="error: "+r.error; return; }
-  TE={path, encoding:r.encoding, original:r.text};
+  TE={path, encoding:r.encoding, crlf:r.crlf, bom:r.bom, original:r.text.replace(/\r\n?/g,"\n")};
   $("teTitle").textContent=path; $("teText").value=r.text; $("teLog").textContent="";
-  $("teInfo").textContent=fmtBytes(r.size)+" · "+r.encoding+(RISKY(path)?" · system file: be careful, a bad edit here can stop the console from booting":"");
+  $("teInfo").textContent=fmtBytes(r.size)+" · "+r.encoding+(r.crlf?" · CRLF":"")+(r.bom?" · BOM":"")+(RISKY(path)?" · system file: be careful, a bad edit here can stop the console from booting":"");
   $("textEditor").classList.remove("hidden"); $("teText").focus();
 }
 async function saveEditor(){
@@ -879,13 +880,13 @@ async function saveEditor(){
   if(RISKY(TE.path) && !confirm(TE.path+" is outside /data and /user. A wrong change to a system file can stop the console from booting.\n\nSave anyway?")) return;
   $("teSave").disabled=true;
   try{
-    const r=await api("/api/ftp/text",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target:TARGET,path:TE.path,text:$("teText").value,encoding:TE.encoding})});
+    const r=await api("/api/ftp/text",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target:TARGET,path:TE.path,text:$("teText").value,encoding:TE.encoding,crlf:TE.crlf,bom:TE.bom})});
     $("teLog").textContent=r.ok?("saved ("+fmtBytes(r.size)+")"):("error: "+r.error);
-    if(r.ok) TE.original=$("teText").value;
+    if(r.ok) TE.original=$("teText").value.replace(/\r\n?/g,"\n");
   }finally{ $("teSave").disabled=false; }
 }
 function closeEditor(){
-  if(TE && $("teText").value!==TE.original && !confirm("Close without saving your changes?")) return;
+  if(TE && $("teText").value.replace(/\r\n?/g,"\n")!==TE.original && !confirm("Close without saving your changes?")) return;
   $("textEditor").classList.add("hidden"); TE=null;
 }
 // several files, or whole folders (picked or dropped), one at a time
@@ -1156,6 +1157,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=32"></script>
+<script src="/static/extras.js?v=33"></script>
 </body>
 </html>
