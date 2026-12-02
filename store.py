@@ -1,0 +1,147 @@
+"""Homebrew store: browse a homebrew catalog and install from it.
+
+The catalog is the store.db (SQLite, table "homebrews") served by a store
+source; the default is the one the PS4 Homebrew Store app uses. It's only
+downloaded when you press "Load catalog", then cached in data/cache.
+With Remote Package Installer running, "Install on PS4" asks the console to
+download the package straight from the store; otherwise use the download
+link and the Packages page.
+"""
+import json
+import re
+import sqlite3
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+from flask import Blueprint, jsonify, request
+
+import features as F
+import remoteinstall as R
+
+bp = Blueprint("store", __name__)
+C = F.C
+
+DEFAULT_SOURCE = "https://api.pkg-zone.com"
+MAX_DB = 64 * 1024 * 1024
+_lock = threading.Lock()
+WANT = {"id": "id", "name": "name", "author": "Author", "desc": "desc", "image": "image",
+        "package": "package", "version": "version", "size": "Size", "kind": "apptype",
+        "released": "releaseddate", "downloads": "number_downloads"}
+
+
+def _source():
+    s = str(C.load_config()["app"].get("store_source") or DEFAULT_SOURCE).strip().rstrip("/")
+    if not re.match(r"^https?://[^\s/]+", s):
+        raise ValueError("the store source must be an http(s) address")
+    return s
+
+
+def _db_path():
+    d = F.DATA / "cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "store.db"
+
+
+def _http_url(u):
+    u = str(u or "").strip()
+    return u if re.match(r"^https?://[^\s]+$", u) else ""
+
+
+def read_catalog(path):
+    """Rows of the 'homebrews' table as dicts (only the columns we use)."""
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(homebrews)")}
+        if not cols:
+            raise ValueError("not a store catalog (no 'homebrews' table)")
+        sel = [f'"{src}"' if src in cols else "NULL" for src in WANT.values()]
+        rows = con.execute(f"SELECT {', '.join(sel)} FROM homebrews LIMIT 5000").fetchall()
+    finally:
+        con.close()
+    out = []
+    for r in rows:
+        d = dict(zip(WANT.keys(), r))
+        d = {k: ("" if v is None else str(v)) for k, v in d.items()}
+        d["image"], d["package"] = _http_url(d["image"]), _http_url(d["package"])
+        d["name"] = d["name"][:120] or d["id"]
+        d["desc"] = d["desc"][:600]
+        if d["id"] and d["package"]:
+            out.append(d)
+    return out
+
+
+def _download(url, dest):
+    req = urllib.request.Request(url, headers={"User-Agent": "ps-homebrew-dashboard"})
+    tmp = dest.with_suffix(".part")
+    got = 0
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            got += len(chunk)
+            if got > MAX_DB:
+                raise ValueError("the catalog is unexpectedly large; stopped")
+            f.write(chunk)
+    with open(tmp, "rb") as f:
+        if f.read(16) != b"SQLite format 3\x00":
+            tmp.unlink(missing_ok=True)
+            raise ValueError("the store source didn't send a catalog database")
+    tmp.replace(dest)
+
+
+@bp.get("/api/store")
+def api_store():
+    """The catalog. ?refresh=1 downloads it from the store source first."""
+    path = _db_path()
+    try:
+        src = _source()
+    except ValueError as e:
+        return F.err(str(e))
+    with _lock:
+        if request.args.get("refresh") or not path.exists():
+            if not request.args.get("refresh"):
+                return jsonify({"ok": True, "items": [], "source": src, "loaded": False})
+            try:
+                _download(f"{src}/store.db", path)
+            except Exception as e:
+                return F.err(f"couldn't load the catalog from {src}: {e}", 502)
+        try:
+            items = read_catalog(path)
+        except Exception as e:
+            return F.err(f"the cached catalog can't be read ({e}). Press Load catalog again.", 500)
+    return jsonify({"ok": True, "items": items, "source": src, "loaded": True,
+                    "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))})
+
+
+@bp.post("/api/store/install")
+def api_store_install():
+    """Ask Remote Package Installer to download an item straight from the store."""
+    data = request.get_json(force=True, silent=True) or {}
+    iid = str(data.get("id", ""))
+    path = _db_path()
+    if not path.exists():
+        return F.err("load the catalog first")
+    item = next((i for i in read_catalog(path) if i["id"] == iid), None)
+    if not item:
+        return F.err("that item isn't in the catalog", 404)
+    console = C.tgt_cfg("ps4")["ip"]
+    if not C.probe_port(console, R.RPI_PORT):
+        return F.err("Remote Package Installer isn't running on the PS4. Start it, or download the "
+                     "package and use the Packages page.", 502)
+    try:
+        d = R.rpi_call(console, "/api/install", {"type": "direct", "packages": [item["package"]]}, timeout=30)
+    except Exception as e:
+        return F.err(f"couldn't reach the installer: {e}", 502)
+    if d.get("status") != "success":
+        return F.err(f"the installer said: {R.rpi_error(d)}", 502)
+    tid = int(d.get("task_id", -1))
+    R.TASKS[tid] = {"name": item["name"], "token": None, "started": time.time()}
+    F.log_event("package", f"store install started: {item['name']} {item['version']} (task {tid})")
+    return jsonify({"ok": True, "task_id": tid, "name": item["name"]})
+
+
+def init(app):
+    app.register_blueprint(bp)

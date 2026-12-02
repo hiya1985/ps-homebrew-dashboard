@@ -59,6 +59,8 @@ def init(app, ctx):
     goldhen.init(app)
     import gamemanager                     # uninstall + update check
     gamemanager.init(app)
+    import store                           # homebrew store
+    store.init(app)
     pointers.init(app)
     cheatfiles.init(app)
     remoteinstall.init(app)

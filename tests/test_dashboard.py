@@ -991,3 +991,40 @@ def test_uninstall_through_rpi(client, base, monkeypatch):
     monkeypatch.setattr(F.C, "probe_port", lambda ip, port, *a, **k: False)
     r = client.post("/api/games/uninstall", base_url=base, json={"id": "CUSA00001", "what": "game"}).get_json()
     assert not r["ok"] and "Remote Package Installer" in r["error"]
+
+
+# ---------------------------------------------------------------- homebrew store
+def _fake_catalog(path):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.execute('CREATE TABLE homebrews (id TEXT, name TEXT, Author TEXT, "desc" TEXT, image TEXT, package TEXT, version TEXT, Size TEXT, apptype TEXT)')
+    con.executemany("INSERT INTO homebrews VALUES (?,?,?,?,?,?,?,?,?)", [
+        ("APOL00004", "Apollo", "bucanero", "Save tool", "https://x/i.png", "https://x/apollo.pkg", "2.50", "22 MB", "Utility"),
+        ("BAD00001", "Evil", "x", "<img onerror=1>", "javascript:alert(1)", "file:///c:/x.pkg", "1", "", "Game"),
+        ("GOOD0001", "Good", "y", "ok", "", "http://x/good.pkg", "1.0", "", "Game")])
+    con.commit(); con.close()
+
+
+def test_store_catalog_reading(tmp_path):
+    import store as S
+    p = tmp_path / "store.db"; _fake_catalog(p)
+    items = {i["id"]: i for i in S.read_catalog(p)}
+    assert set(items) == {"APOL00004", "GOOD0001"}                    # no usable package URL -> skipped
+    assert items["GOOD0001"]["image"] == "" and items["APOL00004"]["package"] == "https://x/apollo.pkg"
+
+
+def test_store_install_uses_catalog_url(client, base, monkeypatch):
+    import shutil, store as S
+    _fake_catalog(F.DATA / "cache" / "store.db")
+    calls = []
+    monkeypatch.setattr(F.C, "probe_port", lambda *a, **k: True)
+    monkeypatch.setattr(S.R, "rpi_call", lambda ip, path, body, timeout=10: calls.append(body) or {"status": "success", "task_id": 9})
+    r = client.post("/api/store/install", base_url=base, json={"id": "APOL00004"}).get_json()
+    assert r["ok"] and calls == [{"type": "direct", "packages": ["https://x/apollo.pkg"]}]
+    assert not client.post("/api/store/install", base_url=base, json={"id": "NOPE"}).get_json()["ok"]
+    (F.DATA / "cache" / "store.db").unlink()
+
+
+def test_store_source_validation(client, base):
+    assert not client.post("/api/config", base_url=base, json={"app": {"store_source": "file:///etc"}}).get_json()["ok"]
+    assert client.post("/api/config", base_url=base, json={"app": {"store_source": "https://example.org/store"}}).get_json()["ok"]

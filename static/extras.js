@@ -499,6 +499,65 @@ async function refindCheat(id, btn){
   loadCheats(true);
 }
 
+// ============================================================ HOMEBREW STORE
+let STORE = [], STORE_SHOW = 60, STORE_LOADED = false;
+window.view_store = () => { if(!STORE_LOADED) loadStore(false); rpiCheckQuiet(); };
+async function rpiCheckQuiet(){ const r = await api("/api/rpi/status"); RPI_OK = !!(r.ok && r.available); if(STORE.length) renderStore(); }
+async function loadStore(refresh){
+  if(refresh) $("storeStatus").textContent = "downloading the catalog…";
+  $("storeLoadBtn").disabled = true;
+  try{
+    if(!GAMES.length){ const g = await api("/api/games?target="+TARGET); if(g.ok) GAMES = g.games; }
+    const r = await api("/api/store" + (refresh ? "?refresh=1" : ""));
+    if(!r.ok){ $("storeStatus").textContent = "error: " + r.error; return; }
+    STORE_LOADED = true;
+    if(!r.loaded){ $("storeStatus").textContent = `press Load catalog to download it from ${r.source}`; return; }
+    STORE = r.items; STORE_SHOW = 60;
+    const kinds = [...new Set(STORE.map(i => i.kind).filter(Boolean))].sort();
+    $("storeKind").innerHTML = `<option value="">all types</option>` + kinds.map(k => `<option>${H(k)}</option>`).join("");
+    $("storeStatus").textContent = `catalog from ${r.source}, updated ${r.updated}`;
+    renderStore();
+  }finally{ $("storeLoadBtn").disabled = false; $("storeLoadBtn").textContent = "Reload catalog"; }
+}
+function renderStore(){
+  const q = $("storeFilter").value.trim().toLowerCase(), k = $("storeKind").value;
+  const inst = Object.fromEntries(GAMES.map(g => [g.id, g.patch_version || g.version]));
+  const list = STORE.filter(i => (!k || i.kind === k) && (!q || (i.name+" "+i.author+" "+i.desc+" "+i.id).toLowerCase().includes(q)));
+  $("storeSummary").textContent = `· ${list.length} of ${STORE.length}`;
+  $("storeGrid").innerHTML = list.slice(0, STORE_SHOW).map(i => {
+    const have = inst[i.id];
+    const badge = have == null ? "" : (vcmp(i.version, have) > 0 ? `<span class="badge warn">installed ${H(have)} · ${H(i.version)} available</span>` : `<span class="badge ok">installed</span>`);
+    return `<div class="game">
+      ${i.image ? `<img src="${H(i.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML='<div class=noicon></div>'">` : `<div class="noicon"></div>`}
+      <div style="min-width:0">
+        <div class="t">${H(i.name)}</div>
+        <div class="m">${H(i.id)} · v${H(i.version || "?")}${i.author ? " · " + H(i.author) : ""}${i.size ? " · " + H(i.size) : ""}</div>
+        ${badge ? `<div class="m">${badge}</div>` : ""}
+        <div class="muted" style="font-size:12px;margin-top:3px;max-height:4.2em;overflow:hidden">${H(i.desc)}</div>
+        <div class="b">
+          ${RPI_OK ? `<button class="act" onclick="storeInstall(${A(i.id)}, this)">Install on PS4</button>` : ""}
+          <a class="ghost btnlink mini" href="${H(i.package)}" target="_blank" rel="noopener noreferrer" style="padding:3px 9px;border-radius:6px">Download .pkg</a>
+        </div>
+      </div></div>`; }).join("") || "<div class='muted'>nothing matches</div>";
+  $("storeMore").classList.toggle("hidden", list.length <= STORE_SHOW);
+}
+function vcmp(a, b){
+  const x = String(a||"").match(/\d+/g) || [], y = String(b||"").match(/\d+/g) || [];
+  for(let i = 0; i < Math.max(x.length, y.length); i++){ const d = (+x[i]||0) - (+y[i]||0); if(d) return d; }
+  return 0;
+}
+async function storeInstall(id, btn){
+  if(RPI_TASK != null){ alert("An install is already running (see Packages)."); return; }
+  btn.disabled = true;
+  const r = await postJSON("/api/store/install", {id});
+  btn.disabled = false;
+  if(!r.ok){ alert(r.error); return; }
+  document.querySelector("nav button[data-view=packages]").click();
+  $("pkgUpload").classList.remove("hidden"); $("pkgUpName").textContent = "Installing " + r.name + " from the store";
+  $("pkgUpBar").style.width = "0%"; $("pkgUpInfo").textContent = "the console is downloading it…";
+  RPI_TASK = r.task_id; rpiPoll();
+}
+
 // ============================================================ GOLDHEN: PLUGINS + KERNEL LOG
 let PLG = null;
 window.view_goldhen = () => { if(!PLG) loadPlugins(); };

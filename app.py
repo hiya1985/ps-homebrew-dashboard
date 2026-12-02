@@ -147,6 +147,7 @@ DEFAULT_CONFIG = {
         "lan_access": False,     # phone access: also listen on the home network (restart needed)
         "keep_running": False,   # keep running after the page is closed (auto-send, automatic backups)
         "notifications": True,   # Windows notifications when background jobs finish
+        "store_source": "",      # homebrew catalog address ("" = the default store)
     },
     "ps4": {
         "ip": "192.168.1.100",  # set your console's IP in Settings
@@ -536,6 +537,11 @@ def _set_config():
                 cfg["app"][k] = bool(v)
             elif k == "theme" and v in ("auto", "dark", "light"):
                 cfg["app"][k] = v
+            elif k == "store_source":
+                v = str(v or "").strip().rstrip("/")
+                if v and not re.match(r"^https?://[^\s/]+[^\s]*$", v):
+                    return err("the store address must start with http:// or https://")
+                cfg["app"][k] = v[:200]
     for tgt in ("ps4", "ps5"):
         if tgt in data and isinstance(data[tgt], dict):
             for k, v in data[tgt].items():
