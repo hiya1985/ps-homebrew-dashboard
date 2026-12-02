@@ -240,7 +240,7 @@ def _prove_write(pid, addr, blob):
     with F._write_lock:
         F.WRITES.append({"id": "w" + addr, "t": F.datetime.now().isoformat(timespec="seconds"), "pid": pid,
                          "addr": addr, "type": "u8", "old": "00", "new": blob.hex(), "process": "eboot.bin",
-                         "title_id": "", "undone": False})
+                         "title_id": "", "undone": False, "host": A.tgt_cfg("ps4")["ip"]})
 
 
 def test_freeze_requires_a_checked_write_first(client, base):
@@ -1219,3 +1219,35 @@ def test_retired_console_is_not_reconnected():
             pass
     with pytest.raises(ConnectionError):
         A.run_async(use(), 5)
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 5 fixes
+def test_write_history_belongs_to_its_console(client, base):
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.1"}})
+    _prove_write(5, "0x10", b"\x07")
+    assert F._recently_written(5, "0x10", b"\x07")
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.2"}})
+    assert not F._recently_written(5, "0x10", b"\x07")          # A's proof doesn't count on B
+    r = client.post("/api/ps4/undo", base_url=base, json={"id": "w0x10"})
+    assert r.status_code == 409 and "another console" in r.get_json()["error"]
+
+
+def test_freezer_survives_a_locked_config(monkeypatch):
+    F.FREEZER.items = [("c", 1, 16, b"\1")]
+    F.FREEZER.host = "10.0.0.1"
+    def boom(_t):
+        raise PermissionError("config.json is locked")
+    monkeypatch.setattr(F.C, "tgt_cfg", boom)
+    monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    F.FREEZER._step()                                            # no exception, nothing unfrozen
+    assert F.FREEZER.items
+    F.FREEZER.items = []
+
+
+def test_concurrent_switches_retire_the_right_console(client, base, monkeypatch):
+    monkeypatch.setattr(A, "drop_conns", lambda host: None)
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.3"}})   # saved: A->B->C
+    A.RETIRED.clear()
+    A.console_changed("10.0.0.2", "10.0.0.3")                    # B->C handled first
+    A.console_changed("10.0.0.1", "10.0.0.2")                    # then the older A->B
+    assert A.RETIRED == {"10.0.0.1", "10.0.0.2"}

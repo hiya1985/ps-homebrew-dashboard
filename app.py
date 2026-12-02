@@ -78,7 +78,8 @@ def drop_conns(host):
     (e.g. after switching saved consoles), so its single client slot is free.
     Waits for a command in progress to finish first."""
     async def go():
-        for key in [k for k in list(_CONNS) if k[0] == host]:
+        # every lock, not just open connections: one may be opening right now
+        for key in [k for k in list(_LOCKS) if k[0] == host]:
             lock = _LOCKS.setdefault(key, asyncio.Lock())
             async with lock:
                 conn = _CONNS.pop(key, None)
@@ -101,8 +102,13 @@ def console_changed(old_ip, new_ip):
     running scan can't reconnect to it, and its PS4Debug slot is freed."""
     if not old_ip or old_ip == new_ip:
         return
-    RETIRED.add(old_ip)
-    RETIRED.discard(new_ip)
+    with CONFIG_LOCK:
+        # two switches at once may get here in either order: go by what's saved
+        # now, so the console in use is never retired and no other one escapes
+        cur = load_config()["ps4"].get("ip")
+        if old_ip != cur:
+            RETIRED.add(old_ip)
+        RETIRED.discard(cur)
     for hook in list(CONSOLE_HOOKS):
         try:
             hook(old_ip, new_ip)
@@ -137,6 +143,8 @@ def _patch_ps4debug_pool():
             raise ConnectionError("you switched to another console; this one is no longer used")
         lock = _LOCKS.setdefault(key, asyncio.Lock())
         async with lock:
+            if self.host in RETIRED:              # retired while we waited for the lock
+                raise ConnectionError("you switched to another console; this one is no longer used")
             _OWNERS[key] = me
             try:
                 conn = _CONNS.get(key)
@@ -158,6 +166,10 @@ def _patch_ps4debug_pool():
                     raise
             finally:
                 _OWNERS.pop(key, None)
+                if self.host in RETIRED:          # switched away meanwhile: free its only client slot
+                    old = _CONNS.pop(key, None)
+                    if old:
+                        old[1].close()
 
     pool_cls.get_socket = get_socket
     pool_cls.__del__ = lambda self: None

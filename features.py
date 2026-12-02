@@ -2486,7 +2486,7 @@ def api_ps4_write():
     entry = {"id": uuid.uuid4().hex[:8], "t": datetime.now().isoformat(timespec="seconds"),
              "pid": pid, "addr": f"0x{addr:X}", "type": vtype, "old": res["old"].hex(), "new": res["new"].hex(),
              "process": res["process"].get("name", ""), "title_id": res["process"].get("title_id", ""),
-             "undone": False}
+             "undone": False, "host": c["ip"]}          # the console it was written on
     with _write_lock:
         WRITES.append(entry)
         del WRITES[:-100]
@@ -2514,6 +2514,8 @@ def api_ps4_undo():
     if w["undone"]:
         return err("already undone")
     c = C.tgt_cfg("ps4")
+    if w.get("host") != c["ip"]:
+        return err(f"this change was made on another console ({w.get('host')}); switch back to it to undo", 409)
     try:
         res = _run(_checked_write(C.ps4debug.PS4Debug(c["ip"], int(c.get("ps4debug_port") or 744)), w["pid"], int(w["addr"], 16),
                                   bytes.fromhex(w["old"]), allow_code=True, allow_system=True,
@@ -2538,6 +2540,7 @@ def _recently_written(pid, addr, blob):
     except ValueError:
         return False
     cutoff = datetime.now().timestamp() - FREEZE_PROOF_SECS
+    host = C.tgt_cfg("ps4")["ip"]                  # a write on another console proves nothing here
     with _write_lock:
         for w in reversed(WRITES):
             try:
@@ -2546,7 +2549,7 @@ def _recently_written(pid, addr, blob):
                 continue
             if t < cutoff:
                 break
-            if (w["pid"] == int(pid) and int(w["addr"], 16) == want_addr and not w["undone"]
+            if (w.get("host") == host and w["pid"] == int(pid) and int(w["addr"], 16) == want_addr and not w["undone"]
                     and w["new"] == bytes(blob).hex()):
                 return True
     return False
@@ -2769,15 +2772,26 @@ class Freezer:
 
     def run(self):
         while True:
+            try:
+                self._step()
+            except Exception:
+                time.sleep(1)            # never let this thread die: reload() won't start another
+
+    def _step(self):
             with self.lock:
                 items = list(self.items)
                 host, port = self.host, self.port
             if not items:
                 self._wake.wait(5)
                 self._wake.clear()
-                continue
-            if not self._same_console(host):
-                continue
+                return
+            try:
+                same = self._same_console(host)
+            except Exception:            # config.json briefly locked (antivirus, sync): skip a turn
+                time.sleep(1)
+                return
+            if not same:
+                return
             try:
                 # one short turn on the shared connection per cycle, so other
                 # requests get in between (PS4Debug serves one client at a time)
