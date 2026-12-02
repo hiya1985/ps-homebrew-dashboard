@@ -15,13 +15,17 @@ For offline use only; don't use the memory editor in online games.
 |------|-----|-----|-----|
 | Connection status (port probes) | ✅ | ✅ | TCP connect test |
 | Payload / ELF sender, favourites, auto-send when the console boots | ✅ | ✅* | raw TCP to loader port |
-| FTP file manager (browse, upload, download, delete, mkdir, filter, recursive search) | ✅ | ✅ | `ftplib` |
-| Installed games & apps (title, version, update, size, icon) | ✅ | — | FTP, reads `app.pkg` headers |
+| FTP file manager (browse, upload files/folders by drag and drop, download, rename/move, delete, mkdir, edit text files, recursive search) | ✅ | ✅ | `ftplib` |
+| Installed games & apps (title, version, update, size, icon) | ✅ | ✅ | FTP (`app.pkg` / `param.json`) |
+| Check installed games for newer updates; uninstall a game or its update | ✅ | — | Sony update server; RPI |
 | Save backup / restore (zip on this PC, automatic backup before restore) | ✅ | — | FTP |
 | Automatic save backups of chosen games when the PS4 turns on (keeps the newest N) | ✅ | — | ping + FTP |
 | Captures: screenshots and videos per game, full-size viewer, download | ✅ | — | FTP |
 | Package browser + upload to `/data/pkg` (firmware check, progress, cancel) | ✅ | ✅ | FTP |
 | Install packages straight from this PC (with Remote Package Installer on the PS4) | ✅ | — | RPI, port 12800 |
+| Homebrew store: browse a catalog and install on the PS4 | ✅ | — | store.db + RPI |
+| GoldHEN plugins: turn on/off per game, add, remove | ✅ | — | `plugins.ini` over FTP |
+| Live kernel log (klog) with filter and save | ✅ | ✅ | port 3232 / 9081 |
 | Tools page: where to get common homebrew (`tools.json`), add payloads to favourites, add your own | ✅ | ✅ | links |
 | Storage overview | ✅ | — | FTP |
 | Activity log | ✅ | ✅ | `data/activity.json` |
@@ -32,6 +36,8 @@ For offline use only; don't use the memory editor in online games.
 | Pointer scan: paths to a value that survive a game restart, Re-find | ✅ | — | PS4Debug + numpy |
 | Cheat files: GoldHEN `.json` / `.shn` on/off, PS4 Cheater `.cht` import | ✅ | — | PS4Debug |
 | Phone access (opt-in): use it from a phone on your home network after pairing | ✅ | ✅ | pairing code |
+| Several consoles: save PS4s / PS5s by name and switch | ✅ | ✅ | `data/profiles.json` |
+| Desktop notifications when backups, installs or auto-send finish | ✅ | ✅ | Windows notifications |
 
 \* auto-send is PS4 only.
 
@@ -135,6 +141,25 @@ git push origin v1.1.0
 ```
 
 ## Changelog
+
+### Unreleased (v1.4.0)
+- **File manager:** rename and move, upload several files or whole folders (drag and drop),
+  view and edit small text files.
+- **Desktop notifications:** a Windows notification when an automatic backup, a remote
+  install or an auto-send finishes, or when the PS4 comes online. There's a switch and
+  a test button in Settings.
+- **Several consoles:** save each console by name and switch between them from the top bar.
+- **GoldHEN page:**
+  - **Plugin manager:** turn plugins on for all games or one game, add and remove plugins.
+    `plugins.ini` is backed up to this PC before each change.
+  - **Live kernel log:** with filter and save.
+- **Game manager:** "Check for updates" asks Sony's public update server for each PS4
+  game, and warns when an update needs newer firmware. Uninstall a game or only its
+  update (through Remote Package Installer).
+- **Homebrew store:** browse a homebrew catalog (the source is set in Settings) and install
+  on the PS4 with Remote Package Installer.
+- **PS5 (etaHEN):** games list, save listing and save backups. Restoring to a PS5 isn't
+  enabled yet.
 
 ### [v1.3.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.3.0) (2026-12-01)
 - **Windows .exe:** every release now includes `PS-Homebrew-Dashboard-<version>.exe`,
