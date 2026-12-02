@@ -1263,3 +1263,17 @@ def test_console_switch_cleans_up_with_a_locked_config(monkeypatch):
     F.SCANS["s"] = {"created": 0}
     A.console_changed("10.0.0.1", "10.0.0.2")
     assert "10.0.0.1" in A.RETIRED and dropped == ["10.0.0.1"] and not F.SCANS
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 7 fix
+def test_odd_param_json_never_crashes():
+    for blob in (b'["x"]', b'{"localizedParameters": {"defaultLanguage": "en-US", "en-US": "Foo"}}',
+                 b'{"localizedParameters": {"defaultLanguage": ["en-US"]}, "titleId": "PPSA00001"}',
+                 b'{"localizedParameters": "x", "contentVersion": 5}'):
+        try:
+            F.parse_param_json(blob)
+        except ValueError:
+            pass                                       # skipped like any unreadable file
+    good = F.parse_param_json(b'{"localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "Foo"}},'
+                              b' "contentVersion": "01.020.000"}')
+    assert good["title"] == "Foo" and good["version"] == "01.02"

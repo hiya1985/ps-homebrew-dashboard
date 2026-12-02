@@ -434,9 +434,13 @@ def api_games():
 # savedata (PS4). Built from the documented layout; read-only.
 def parse_param_json(blob):
     d = json.loads(blob.decode("utf-8-sig"))
-    loc = d.get("localizedParameters") or {}
-    lang = loc.get("defaultLanguage") or "en-US"
-    names = loc.get(lang) or loc.get("en-US") or next((v for v in loc.values() if isinstance(v, dict)), {}) or {}
+    if not isinstance(d, dict):
+        raise ValueError("param.json isn't an object")
+    loc = d.get("localizedParameters")
+    loc = loc if isinstance(loc, dict) else {}             # homebrew tools write odd files: never crash on them
+    lang = loc.get("defaultLanguage")
+    lang = lang if isinstance(lang, str) else "en-US"
+    names = next((v for v in (loc.get(lang), loc.get("en-US"), *loc.values()) if isinstance(v, dict)), {})
     ver = str(d.get("contentVersion") or d.get("masterVersion") or "")
     m = re.match(r"^(\d+)\.(\d+)", ver)
     return {"title": str(names.get("titleName") or d.get("titleId") or "")[:120],
@@ -477,8 +481,8 @@ def _ps5_games(ftp):
                                 info = {"title": s.get("TITLE", ""), "version": s.get("APP_VER") or s.get("VERSION", ""),
                                         "kind": CATEGORY.get(s.get("CATEGORY", ""), s.get("CATEGORY", "")), "content_id": ""}
                             cache[key] = info
-                        except (ValueError, KeyError, struct.error, UnicodeError):
-                            info = {}
+                        except (ValueError, KeyError, TypeError, AttributeError, struct.error, UnicodeError):
+                            info = {}            # one odd file: that title just shows its ID
                     g.update({k: v for k, v in info.items() if v})
                     break
             games.append(g)

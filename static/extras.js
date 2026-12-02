@@ -561,13 +561,18 @@ async function storeInstall(id, btn){
 
 // ============================================================ GOLDHEN: PLUGINS + KERNEL LOG
 let PLG = null;
-window.view_goldhen = () => { if(!PLG) loadPlugins(); };
+// which console the shown plugin list came from: buttons never act on another one
+const plgWhere = () => TARGET + "@" + ((CFG[TARGET] || {}).ip || "");
+const plgStale = () => !PLG || PLG.where !== plgWhere();
+window.view_goldhen = () => { if(plgStale()) loadPlugins(); };
 async function loadPlugins(){
-  $("plgLog").textContent = "reading /data/GoldHEN…";
+  const where = plgWhere();
+  PLG = null; $("plgRows").innerHTML = ""; $("plgLog").textContent = "reading /data/GoldHEN…";
   if(!GAMES.length){ const g = await api("/api/games?target="+TARGET); if(g.ok) GAMES = g.games; }
   const r = await api("/api/plugins?target="+TARGET);
+  if(where !== plgWhere()) return;                       // switched console meanwhile: a newer load is coming
   if(!r.ok){ $("plgLog").textContent = "error: "+r.error; return; }
-  PLG = r; $("plgLog").textContent = "";
+  PLG = r; PLG.where = where; $("plgLog").textContent = "";
   const keep = $("plgSection").value || "default";
   const ids = [...new Set([...r.order.filter(s => s !== "default"), ...GAMES.filter(g => g.kind === "game" || g.saves).map(g => g.id)])];
   $("plgSection").innerHTML = `<option value="default">All games [default]</option>` +
@@ -589,6 +594,7 @@ function renderPlugins(){
   $("plgIni").textContent = PLG.ini || "(no plugins.ini yet: it's created when you turn a plugin on)";
 }
 async function setPlugin(name, box){
+  if(plgStale()){ box.checked = !box.checked; loadPlugins(); return; }
   box.disabled = true;
   const sec = $("plgSection").value;
   const r = await postJSON("/api/plugins/set", {target:TARGET, section:sec, plugin:name, enabled:box.checked});
@@ -605,6 +611,7 @@ async function uploadPlugin(){
   $("plgFile").value = ""; loadPlugins();
 }
 async function deletePlugin(name){
+  if(plgStale()){ loadPlugins(); return; }
   if(!confirm(`Delete ${name} from the console? It's also removed from plugins.ini.`)) return;
   const r = await postJSON("/api/plugins/delete", {target:TARGET, plugin:name});
   $("plgLog").textContent = r.ok ? `deleted ${name}` : "error: "+r.error; loadPlugins();
@@ -688,7 +695,16 @@ async function consoleChosen(sel){
 }
 (() => {   // keep the menu in step with the PS4/PS5 switch and saved settings
   const _uti = updateTargetInfo;
-  updateTargetInfo = function(){ _uti(); renderConsoleSel(); };
+  let last = null;
+  updateTargetInfo = function(){
+    _uti(); renderConsoleSel();
+    const where = plgWhere();
+    if(last !== null && where !== last){
+      UPDATES = {};                                  // another console: its update results don't apply
+      if(PLG){ PLG = null; const v = $("view-goldhen"); if(v && v.offsetParent !== null) loadPlugins(); }
+    }
+    last = where;
+  };
 })();
 
 // ============================================================ PAGE LIFETIME
