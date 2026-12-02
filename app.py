@@ -191,7 +191,7 @@ HOME_DIR = Path(os.environ.get("PSHD_HOME")
 HOME_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_PATH = HOME_DIR / "config.json"
 
-VERSION = "1.4.0"                              # must match the release tag (checked in CI)
+VERSION = "1.4.1"                              # must match the release tag (checked in CI)
 REPO = "hiya1985/ps-homebrew-dashboard"        # where the update check looks for releases
 
 DEFAULT_CONFIG = {

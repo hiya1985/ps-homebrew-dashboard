@@ -148,6 +148,14 @@ git push origin v1.1.0
 
 ## Changelog
 
+### [v1.4.1](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.4.1) (2026-12-02)
+- **Store works again:** the store now reads the PKG-Zone website's catalog
+  (`https://pkg-zone.com`, the new default), since `api.pkg-zone.com` blocks the
+  dashboard behind a bot check. Sources that serve a `store.db` still work.
+- **Clearer Store page:** a refused download explains why and offers a button to change
+  the source; the search and type filter appear once a catalog is loaded; loading no
+  longer waits for the console's game list.
+
 ### [v1.4.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.4.0) (2026-12-01)
 - **File manager:** rename and move, upload several files or whole folders (drag and drop),
   view and edit small text files.
