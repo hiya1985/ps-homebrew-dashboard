@@ -57,6 +57,8 @@ def init(app, ctx):
     import remoteinstall                   # install packages via Remote Package Installer
     import goldhen                         # GoldHEN plugin manager + kernel log
     goldhen.init(app)
+    import gamemanager                     # uninstall + update check
+    gamemanager.init(app)
     pointers.init(app)
     cheatfiles.init(app)
     remoteinstall.init(app)

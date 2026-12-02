@@ -956,3 +956,38 @@ def test_klog_stream_lines(client, base, monkeypatch):
     msgs = [json.loads(l) for l in r.data.decode().splitlines() if l.strip()]
     assert [m["line"] for m in msgs if "line" in m] == ["line one", "line two"]
     assert any("closed" in m for m in msgs)
+
+
+# ---------------------------------------------------------------- game manager
+def test_update_lookup_parsing():
+    import gamemanager as G
+    assert G.update_url("cusa00002").startswith("http://gs-sec.ww.np.dl.playstation.net/plo/np/CUSA00002/")
+    xml = ("<?xml version='1.0'?><titlepatch titleid='CUSA00960'><tag name='5'><package version='01.36' "
+           "size='89915392' system_ver='0x06710000'><paramsfo><title>PS Vue</title></paramsfo></package></tag></titlepatch>")
+    assert G.parse_update_xml(xml) == {"version": "01.36", "size": 89915392, "fw": "6.71", "title": "PS Vue"}
+    assert G.fw_from_system_ver("0x09008000") == "9.00" and G.fw_from_system_ver("0") == ""
+
+
+def test_update_check_compares_versions(client, base, monkeypatch):
+    import gamemanager as G
+    monkeypatch.setattr(G, "check_one", lambda tid, timeout=10: {"CUSA00001": {"version": "01.05", "size": 1, "fw": "12.00"},
+                                                                 "CUSA00002": {"none": True}}[tid])
+    client.post("/api/config", base_url=base, json={"ps4": {"firmware": "11.00"}})
+    r = client.post("/api/games/updates", base_url=base, json={"games": [
+        {"id": "CUSA00001", "version": "01.00"}, {"id": "CUSA00002", "version": "01.00"}, {"id": "APOL00004", "version": "1"}]}).get_json()
+    assert r["results"]["CUSA00001"]["newer"] and r["results"]["CUSA00001"]["needs_fw"]
+    assert r["results"]["CUSA00002"] == {"latest": "", "newer": False} and "APOL00004" not in r["results"]
+
+
+def test_uninstall_through_rpi(client, base, monkeypatch):
+    import gamemanager as G
+    calls = []
+    monkeypatch.setattr(A, "probe_port", lambda ip, port, *a, **k: True)
+    monkeypatch.setattr(F.C, "probe_port", lambda ip, port, *a, **k: True)
+    monkeypatch.setattr(G.R, "rpi_call", lambda ip, path, body, timeout=10: calls.append((path, body)) or {"status": "success"})
+    assert client.post("/api/games/uninstall", base_url=base, json={"id": "CUSA00001", "what": "patch"}).get_json()["ok"]
+    assert calls == [("/api/uninstall_patch", {"title_id": "CUSA00001"})]
+    assert not client.post("/api/games/uninstall", base_url=base, json={"id": "../x", "what": "game"}).get_json()["ok"]
+    monkeypatch.setattr(F.C, "probe_port", lambda ip, port, *a, **k: False)
+    r = client.post("/api/games/uninstall", base_url=base, json={"id": "CUSA00001", "what": "game"}).get_json()
+    assert not r["ok"] and "Remote Package Installer" in r["error"]

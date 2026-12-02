@@ -518,6 +518,7 @@
         <h2>Installed games &amp; apps <span class="muted" id="gamesSummary"></span></h2>
         <div class="row">
           <button class="act" onclick="loadGames(true)">Refresh</button>
+          <button class="ghost" onclick="checkGameUpdates(this)" title="asks Sony's public update server about each installed PS4 game (sends their game IDs)" style="padding:8px 14px;border-radius:8px;cursor:pointer">Check for updates</button>
           <input type="search" id="gamesFilter" placeholder="filter by title or ID" oninput="renderGames()" autocomplete="off">
         </div>
         <div class="gamegrid" id="gamesGrid"><div class="muted">loading…</div></div>
@@ -1136,6 +1137,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=30"></script>
+<script src="/static/extras.js?v=31"></script>
 </body>
 </html>
