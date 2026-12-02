@@ -247,7 +247,8 @@ def api_rpi_install():
             SHARES.pop(token, None)
         return F.err(f"the installer said: {rpi_error(d)}", 502)
     tid = int(d.get("task_id", -1))
-    TASKS[tid] = {"name": name, "token": token, "started": time.time(), "title": d.get("title", "")}
+    TASKS[tid] = {"name": name, "token": token, "started": time.time(), "title": d.get("title", ""),
+                  "host": console}                 # progress/cancel always ask this console, even after a switch
     F.log_event("package", f"remote install started: {name} (task {tid})")
     return jsonify({"ok": True, "task_id": tid, "title": d.get("title", ""), "name": name})
 
@@ -263,7 +264,7 @@ def api_rpi_progress():
         return F.err("this install isn't known to the dashboard any more; check the PS4's notifications", 404)
     problem = None
     try:
-        d = rpi_call(_console(), "/api/get_task_progress", {"task_id": tid})
+        d = rpi_call(t.get("host") or _console(), "/api/get_task_progress", {"task_id": tid})
         if d.get("status") != "success":
             problem = f"the installer said: {rpi_error(d)}"
     except Exception as e:
@@ -311,11 +312,13 @@ def api_rpi_cancel():
         tid = int(data.get("task_id"))
     except (TypeError, ValueError):
         return F.err("bad task id")
+    t = TASKS.get(tid)
+    if t is None:                 # never guess: the same number may be another install on another console
+        return F.err("this install isn't known to the dashboard any more; stop it on the console", 404)
     try:
-        d = rpi_call(_console(), "/api/stop_task", {"task_id": tid})
+        d = rpi_call(t.get("host") or _console(), "/api/stop_task", {"task_id": tid})
     except Exception as e:
         return F.err(f"couldn't reach the installer: {e}", 502)
-    t = TASKS.get(tid, {})
     with _lock:
         SHARES.pop(t.get("token"), None)
     _expire()

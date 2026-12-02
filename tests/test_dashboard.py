@@ -1277,3 +1277,19 @@ def test_odd_param_json_never_crashes():
     good = F.parse_param_json(b'{"localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "Foo"}},'
                               b' "contentVersion": "01.020.000"}')
     assert good["title"] == "Foo" and good["version"] == "01.02"
+
+
+# ---------------------------------------------------------------- v1.4.0 review round 10 fix
+def test_remote_install_stays_on_its_console(client, base, monkeypatch):
+    import remoteinstall as R
+    calls = []
+    monkeypatch.setattr(R, "rpi_call", lambda host, path, body, **k: calls.append((host, path)) or
+                        {"status": "success", "length_total": 100, "transferred_total": 10})
+    R.TASKS[77] = {"name": "x.pkg", "token": None, "started": 0, "host": "10.0.0.1"}
+    client.post("/api/config", base_url=base, json={"ps4": {"ip": "10.0.0.2"}})     # switched console
+    client.get("/api/rpi/progress?task_id=77", base_url=base)
+    client.post("/api/rpi/cancel", base_url=base, json={"task_id": 77})
+    assert [h for h, _ in calls] == ["10.0.0.1", "10.0.0.1"]
+    r = client.post("/api/rpi/cancel", base_url=base, json={"task_id": 4242})       # unknown: never guess
+    assert r.status_code == 404 and len(calls) == 2
+    R.TASKS.pop(77, None)

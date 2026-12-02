@@ -161,9 +161,11 @@ let PKGS = [], PKG_CTRL = null;
 window.view_packages = () => { loadPkgs(); loadRemotePkgs(); rpiCheck(); };
 async function loadPkgs(){
   $("pkgRows").innerHTML = "<tr><td colspan=7>reading package headers…</td></tr>";
+  const where = consoleKey();
   if(!GAMES.length) await fetchGamesQuiet();
   const inst = GAMES.map(g => g.id+":"+(g.patch_version || g.version)).join(",");
   const r = await api("/api/pkg/local?installed="+encodeURIComponent(inst));
+  if(where !== consoleKey()) return;               // "installed" marks were for a console we left
   if(!r.ok){ $("pkgRows").innerHTML = "<tr><td colspan=7>error: "+H(r.error)+"</td></tr>"; return; }
   PKGS = r.packages;
   $("pkgSummary").textContent = r.dirs.length ? "· "+PKGS.length+" in "+r.dirs.join(", ")+(r.firmware ? " · console fw "+r.firmware : " · set your firmware in Settings") : "";
@@ -254,7 +256,8 @@ async function rpiPoll(){
   RPI_TIMER = setTimeout(rpiPoll, 2000);
 }
 async function loadRemotePkgs(){
-  const r = await api("/api/pkg/remote?target="+TARGET);
+  const where = consoleKey(), r = await api("/api/pkg/remote?target="+TARGET);
+  if(where !== consoleKey()) return;               // switched console meanwhile: its own list is coming
   $("pkgRemote").innerHTML = !r.ok ? "<tr><td colspan=3>error: "+H(r.error)+"</td></tr>" :
     (r.files.map(f => `<tr><td class="mono">${H(f.name)}</td><td>${SZ(f.size)}</td>
       <td><button class="ghost danger mini" data-p="/data/pkg/${H(f.name)}" onclick="deleteRemotePkg(this.dataset.p)">Delete</button></td></tr>`).join("")
