@@ -23,15 +23,23 @@ async function streamJSON(url, opts, onMsg){
 
 // ============================================================ GAMES & SAVES
 let GAMES = [], SAVES_GAME = null;
+// which console (PS4/PS5 + address) the page is looking at: per-console lists remember it
+const consoleKey = () => TARGET + "@" + (((typeof CFG !== "undefined" && CFG) ? CFG[TARGET] : null) || {}).ip;
+async function gamesIfEmpty(){       // other views need titles; drop a reply from a console we left
+  if(GAMES.length) return;
+  const where = consoleKey(), g = await api("/api/games?target="+TARGET);
+  if(g.ok && where === consoleKey()) GAMES = g.games;
+}
 window.view_games = () => { if(!GAMES.length) loadGames().then(loadAutoBackup); else { if(!$("gamesGrid").querySelector(".game")) renderGames(); loadAutoBackup(); }
   loadAllBackups(); };
 async function fetchGamesQuiet(){   // used by other views; keeps the Games summary in sync
-  const g = await api("/api/games?target="+TARGET);
-  if(g.ok){ GAMES = g.games; $("gamesSummary").textContent = "· "+GAMES.length+" installed · "+SZ(g.total); }
+  const where = consoleKey(), g = await api("/api/games?target="+TARGET);
+  if(g.ok && where === consoleKey()){ GAMES = g.games; $("gamesSummary").textContent = "· "+GAMES.length+" installed · "+SZ(g.total); }
 }
 async function loadGames(){
   $("gamesGrid").innerHTML = "<div class='muted'>reading /user/app from the console…</div>";
-  const r = await api("/api/games?target="+TARGET);
+  const where = consoleKey(), r = await api("/api/games?target="+TARGET);
+  if(where !== consoleKey()) return;               // switched console meanwhile: its own load is coming
   if(!r.ok){ $("gamesGrid").innerHTML = "<div class='log'>error: "+H(r.error)+"</div>"; return; }
   GAMES = r.games;
   $("gamesSummary").textContent = "· "+GAMES.length+" installed · "+SZ(r.total);
@@ -502,13 +510,16 @@ async function refindCheat(id, btn){
 
 // ============================================================ HOMEBREW STORE
 let STORE = [], STORE_SHOW = 60, STORE_LOADED = false;
-window.view_store = () => { if(!STORE_LOADED) loadStore(false); rpiCheckQuiet(); };
+window.view_store = () => {
+  if(!STORE_LOADED) loadStore(false);
+  else gamesIfEmpty().then(() => { if(STORE.length) renderStore(); });   // "installed" marks for this console
+  rpiCheckQuiet(); };
 async function rpiCheckQuiet(){ const r = await api("/api/rpi/status"); RPI_OK = !!(r.ok && r.available); if(STORE.length) renderStore(); }
 async function loadStore(refresh){
   if(refresh) $("storeStatus").textContent = "downloading the catalog…";
   $("storeLoadBtn").disabled = true;
   try{
-    if(!GAMES.length){ const g = await api("/api/games?target="+TARGET); if(g.ok) GAMES = g.games; }
+    await gamesIfEmpty();
     const r = await api("/api/store" + (refresh ? "?refresh=1" : ""));
     if(!r.ok){ $("storeStatus").textContent = "error: " + r.error; return; }
     STORE_LOADED = true;
@@ -562,17 +573,17 @@ async function storeInstall(id, btn){
 // ============================================================ GOLDHEN: PLUGINS + KERNEL LOG
 let PLG = null;
 // which console the shown plugin list came from: buttons never act on another one
-const plgWhere = () => TARGET + "@" + ((CFG[TARGET] || {}).ip || "");
+const plgWhere = consoleKey;
 const plgStale = () => !PLG || PLG.where !== plgWhere();
 window.view_goldhen = () => { if(plgStale()) loadPlugins(); };
-async function loadPlugins(){
+async function loadPlugins(msg){     // msg: what to show once the list is back (a result, an error)
   const where = plgWhere();
-  PLG = null; $("plgRows").innerHTML = ""; $("plgLog").textContent = "reading /data/GoldHEN…";
-  if(!GAMES.length){ const g = await api("/api/games?target="+TARGET); if(g.ok) GAMES = g.games; }
+  PLG = null; $("plgRows").innerHTML = ""; $("plgLog").textContent = (msg ? msg + " · " : "") + "reading /data/GoldHEN…";
+  await gamesIfEmpty();
   const r = await api("/api/plugins?target="+TARGET);
   if(where !== plgWhere()) return;                       // switched console meanwhile: a newer load is coming
-  if(!r.ok){ $("plgLog").textContent = "error: "+r.error; return; }
-  PLG = r; PLG.where = where; $("plgLog").textContent = "";
+  if(!r.ok){ $("plgLog").textContent = (msg ? msg + " · " : "") + "error: "+r.error; return; }
+  PLG = r; PLG.where = where; $("plgLog").textContent = msg || "";
   const keep = $("plgSection").value || "default";
   const ids = [...new Set([...r.order.filter(s => s !== "default"), ...GAMES.filter(g => g.kind === "game" || g.saves).map(g => g.id)])];
   $("plgSection").innerHTML = `<option value="default">All games [default]</option>` +
@@ -600,21 +611,20 @@ async function setPlugin(name, box){
   const r = await postJSON("/api/plugins/set", {target:TARGET, section:sec, plugin:name, enabled:box.checked});
   box.disabled = false;
   if(!r.ok){ box.checked = !box.checked; $("plgLog").textContent = "error: "+r.error; return; }
-  $("plgLog").textContent = `${name} ${box.checked ? "on" : "off"} for ${sec === "default" ? "all games" : gameTitle(sec)}. Starts with the game's next launch.`;
-  loadPlugins();
+  loadPlugins(`${name} ${box.checked ? "on" : "off"} for ${sec === "default" ? "all games" : gameTitle(sec)}. Starts with the game's next launch.`);
 }
 async function uploadPlugin(){
   const f = $("plgFile").files[0]; if(!f){ $("plgLog").textContent = "pick a .prx file"; return; }
   const fd = new FormData(); fd.append("file", f); fd.append("target", TARGET);
   const r = await api("/api/plugins/upload", {method:"POST", body:fd});
-  $("plgLog").textContent = r.ok ? `added ${r.name}. Tick it below to turn it on.` : "error: "+r.error;
-  $("plgFile").value = ""; loadPlugins();
+  $("plgFile").value = "";
+  loadPlugins(r.ok ? `added ${r.name}. Tick it below to turn it on.` : "error: "+r.error);
 }
 async function deletePlugin(name){
   if(plgStale()){ loadPlugins(); return; }
   if(!confirm(`Delete ${name} from the console? It's also removed from plugins.ini.`)) return;
   const r = await postJSON("/api/plugins/delete", {target:TARGET, plugin:name});
-  $("plgLog").textContent = r.ok ? `deleted ${name}` : "error: "+r.error; loadPlugins();
+  loadPlugins(r.ok ? `deleted ${name}` : "error: "+r.error);
 }
 // ---- kernel log
 let KLOG = [], KLOG_CTRL = null;
@@ -688,20 +698,22 @@ async function consoleChosen(sel){
   if(!v){ renderConsoleSel(); return; }
   const r = await postJSON("/api/profiles/use", {id:v});
   if(!r.ok){ alert("error: "+r.error); renderConsoleSel(); return; }
-  CFG = r.config; updateTargetInfo(); $("payloadPort").value = CFG[TARGET].payload_port;
-  GAMES = []; CAPS_TARGET = null;                 // another console: reload its games and captures
+  CFG = r.config; updateTargetInfo(); $("payloadPort").value = CFG[TARGET].payload_port;   // also clears the old console's lists
   await loadProfiles();
   document.querySelector("nav button.on").click();  // refresh the page being viewed
 }
 (() => {   // keep the menu in step with the PS4/PS5 switch and saved settings
   const _uti = updateTargetInfo;
-  let last = null;
+  let last = CFG ? consoleKey() : null;
   updateTargetInfo = function(){
     _uti(); renderConsoleSel();
-    const where = plgWhere();
+    const where = consoleKey();
     if(last !== null && where !== last){
-      UPDATES = {};                                  // another console: its update results don't apply
-      if(PLG){ PLG = null; const v = $("view-goldhen"); if(v && v.offsetParent !== null) loadPlugins(); }
+      // another console (PS4/PS5 switch, saved console, new address in Settings):
+      // forget everything read from the old one, so no button acts on it with old IDs.
+      // The page being viewed reloads (the switch re-runs its view).
+      UPDATES = {}; GAMES = []; SAVES_GAME = null; PLG = null; CAPS_TARGET = null;
+      $("savesCard").classList.add("hidden"); $("gamesGrid").innerHTML = ""; $("gamesSummary").textContent = "";
     }
     last = where;
   };
@@ -855,14 +867,15 @@ async function runAutoBackup(){
 
 // ============================================================ CAPTURES
 let CAPS = [], CAP_SHOW = 60, CAPS_TARGET = null;
-window.view_captures = () => { if(CAPS_TARGET !== TARGET) loadCaptures(); };
+window.view_captures = () => { if(CAPS_TARGET !== consoleKey()) loadCaptures(); };
 function gameTitle(id){ const g = GAMES.find(x => x.id === id); return g && g.title ? g.title : id || "system"; }
 async function loadCaptures(){
   $("capStatus").textContent = "reading the capture folder…"; $("capGrid").innerHTML = "";
-  if(!GAMES.length){ const g = await api("/api/games?target="+TARGET); if(g.ok) GAMES = g.games; }
-  const r = await api("/api/media?target="+TARGET);
+  await gamesIfEmpty();
+  const where = consoleKey(), r = await api("/api/media?target="+TARGET);
+  if(where !== consoleKey()) return;               // switched console meanwhile
   if(!r.ok){ $("capStatus").textContent = "error: "+r.error; return; }
-  CAPS = r.items; CAPS_TARGET = TARGET; CAP_SHOW = 60;
+  CAPS = r.items; CAPS_TARGET = where; CAP_SHOW = 60;
   const ids = [...new Set(CAPS.map(c => c.title_id))];
   $("capGame").innerHTML = "<option value=''>all games</option>" +
     ids.map(id => `<option value="${H(id)}">${H(gameTitle(id))} (${CAPS.filter(c => c.title_id === id).length})</option>`).join("");
