@@ -361,6 +361,14 @@ def api_games():
         _c, ftp = open_ftp(target)
     except Exception as e:
         return err(e, 502)
+    if target == "ps5":
+        try:
+            games = _ps5_games(ftp)
+            return jsonify({"ok": True, "games": games, "total": sum(g["size"] for g in games)})
+        except ftplib.all_errors as e:
+            return err(f"FTP error: {e}", 502)
+        finally:
+            ftp_quit(ftp)
     try:
         apps = ftp_ls_safe(ftp, "/user/app")
         if apps is None:
@@ -416,6 +424,64 @@ def api_games():
         return err(f"FTP error: {e}", 502)
     finally:
         ftp_quit(ftp)
+
+
+# ---- PS5 (etaHEN): PS5 games keep their name/version in /user/appmeta/<ID>/param.json,
+# PS4 games on a PS5 in param.sfo; saves live in savedata_prospero (PS5) or
+# savedata (PS4). Built from the documented layout; read-only.
+def parse_param_json(blob):
+    d = json.loads(blob.decode("utf-8-sig"))
+    loc = d.get("localizedParameters") or {}
+    lang = loc.get("defaultLanguage") or "en-US"
+    names = loc.get(lang) or loc.get("en-US") or next((v for v in loc.values() if isinstance(v, dict)), {}) or {}
+    ver = str(d.get("contentVersion") or d.get("masterVersion") or "")
+    m = re.match(r"^(\d+)\.(\d+)", ver)
+    return {"title": str(names.get("titleName") or d.get("titleId") or "")[:120],
+            "version": f"{int(m[1]):02d}.{m[2][:2]}" if m else ver[:12],
+            "content_id": str(d.get("contentId") or "")[:48], "kind": "game"}
+
+
+def _ps5_games(ftp):
+    apps = ftp_ls_safe(ftp, "/user/app")
+    if apps is None:
+        raise ftplib.error_perm("550 could not list /user/app")
+    saves = {}
+    for h in [e["name"] for e in (ftp_ls_safe(ftp, "/user/home") or []) if e["type"] == "dir"]:
+        for folder in ("savedata_prospero", "savedata"):
+            for e in ftp_ls_safe(ftp, f"/user/home/{h}/{folder}") or []:
+                if h not in saves.setdefault(e["name"], []):
+                    saves[e["name"]].append(h)
+    with _games_cache_lock:
+        cache = _games_cache()
+        games = []
+        for a in sorted(e["name"] for e in apps if e["type"] == "dir" and SAFE_ID.match(e["name"])):
+            files = ftp_ls_safe(ftp, f"/user/app/{a}") or []
+            g = {"id": a, "size": sum(e["size"] for e in files if e["type"] == "file"), "patch_size": 0,
+                 "title": "", "version": "", "kind": "", "fw": "", "patch_version": "",
+                 "saves": saves.get(a, []), "content_id": ""}
+            meta = {e["name"]: e for e in ftp_ls_safe(ftp, f"/user/appmeta/{a}") or []}
+            for name in ("param.json", "param.sfo"):
+                if name in meta and 0 < meta[name]["size"] < 512 * 1024:
+                    key = f"ps5:{a}:{name}:{meta[name]['size']}"
+                    info = cache.get(key)
+                    if not info:
+                        try:
+                            blob = ftp_read_all(ftp, f"/user/appmeta/{a}/{name}")
+                            if name == "param.json":
+                                info = parse_param_json(blob)
+                            else:
+                                s = parse_sfo(blob)
+                                info = {"title": s.get("TITLE", ""), "version": s.get("APP_VER") or s.get("VERSION", ""),
+                                        "kind": CATEGORY.get(s.get("CATEGORY", ""), s.get("CATEGORY", "")), "content_id": ""}
+                            cache[key] = info
+                        except (ValueError, KeyError, struct.error, UnicodeError):
+                            info = {}
+                    g.update({k: v for k, v in info.items() if v})
+                    break
+            games.append(g)
+        _save_games_cache(cache)
+    games.sort(key=lambda g: (g["title"] or g["id"]).lower())
+    return games
 
 
 # The games grid asks for every icon at once; GoldHEN's FTP has only a few
@@ -731,12 +797,14 @@ def do_backup(ftp, gid, uid, user="", title="", note="", auto=False, tag=None):
     base = f"/user/home/{uid}"
     files = [("savedata/" + r, s) for r, s in _ftp_tree(ftp, f"{base}/savedata/{gid}")]
     files += [("savedata_meta/" + r, s) for r, s in _ftp_tree(ftp, f"{base}/savedata_meta/user/{gid}")]
+    files += [("savedata_prospero/" + r, s) for r, s in _ftp_tree(ftp, f"{base}/savedata_prospero/{gid}")]   # PS5
     if not files:
         raise ValueError(f"no save files for {gid} under user {user or uid}")
     ts = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     suffix = f"_{tag}" if tag else ("_auto" if auto else "")
     path = _backup_dir(gid, uid) / f"{gid}_{ts}{suffix}.zip"
-    remote = {"savedata": f"{base}/savedata/{gid}", "savedata_meta": f"{base}/savedata_meta/user/{gid}"}
+    remote = {"savedata": f"{base}/savedata/{gid}", "savedata_meta": f"{base}/savedata_meta/user/{gid}",
+              "savedata_prospero": f"{base}/savedata_prospero/{gid}"}
     # write to a temp name and rename only when complete: a backup cut short by an
     # FTP drop must never look like a real backup (restoring it would delete saves)
     tmp = path.with_suffix(".part")
@@ -772,6 +840,8 @@ def api_saves():
         users = []
         for uid, name in _usernames(ftp).items():
             ents = ftp_ls_safe(ftp, f"/user/home/{uid}/savedata/{gid}")
+            if ents is None:              # a PS5 game: its saves are in savedata_prospero
+                ents = ftp_ls_safe(ftp, f"/user/home/{uid}/savedata_prospero/{gid}")
             if ents is None:
                 continue
             files = [e for e in ents if e["type"] == "file"]
@@ -861,6 +931,9 @@ def api_saves_delete():
 def api_saves_restore():
     """Put a backup back on the console. Backs up the current saves first."""
     data = request.get_json(force=True, silent=True) or {}
+    if data.get("target", "ps4") != "ps4":
+        return err("restoring saves to a PS5 isn't supported yet (it hasn't been tested on a real PS5). "
+                   "Your backups are kept and can be downloaded.")
     try:
         p = _resolve_backup(str(data.get("file", "")))
     except ValueError as e:
@@ -893,6 +966,9 @@ def api_saves_restore():
             except (KeyError, ValueError):
                 raise ValueError("this backup is incomplete (no backup.json), so it can't be restored")
             listed = {f["path"]: f["size"] for f in meta.get("files", [])}
+            if any(p.startswith("savedata_prospero/") for p in listed):
+                raise ValueError("restoring PS5 saves isn't supported yet (backups are kept, and you can "
+                                 "download them). PS4 saves restore normally.")
             for name, size in listed.items():
                 try:
                     if zf.getinfo(name).file_size != size:

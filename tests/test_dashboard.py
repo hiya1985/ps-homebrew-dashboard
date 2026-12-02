@@ -1028,3 +1028,38 @@ def test_store_install_uses_catalog_url(client, base, monkeypatch):
 def test_store_source_validation(client, base):
     assert not client.post("/api/config", base_url=base, json={"app": {"store_source": "file:///etc"}}).get_json()["ok"]
     assert client.post("/api/config", base_url=base, json={"app": {"store_source": "https://example.org/store"}}).get_json()["ok"]
+
+
+# ---------------------------------------------------------------- PS5 (etaHEN) layout
+def test_ps5_param_json():
+    blob = json.dumps({"titleId": "PPSA01234", "contentId": "EP0000-PPSA01234_00-GAME000000000000",
+                       "contentVersion": "01.002.000",
+                       "localizedParameters": {"defaultLanguage": "en-US", "en-US": {"titleName": "Some PS5 Game"}}}).encode()
+    assert F.parse_param_json(blob) == {"title": "Some PS5 Game", "version": "01.00",
+                                        "content_id": "EP0000-PPSA01234_00-GAME000000000000", "kind": "game"}
+
+
+def test_ps5_games_list(client, base, monkeypatch):
+    tree = {"/user/app": [("PPSA01234", "dir"), ("CUSA00002", "dir")],
+            "/user/app/PPSA01234": [("app0.pkg", "file", 5000)], "/user/app/CUSA00002": [("app.pkg", "file", 7000)],
+            "/user/appmeta/PPSA01234": [("param.json", "file", 200), ("icon0.png", "file", 10)],
+            "/user/appmeta/CUSA00002": [("param.sfo", "file", 100)],
+            "/user/home": [("10000001", "dir")], "/user/home/10000001/savedata_prospero": [("PPSA01234", "dir")],
+            "/user/home/10000001/savedata": [("CUSA00002", "dir")]}
+    def ls(ftp, p):
+        if p not in tree: return None
+        return [{"name": e[0], "type": e[1], "size": e[2] if len(e) > 2 else 0, "perms": ""} for e in tree[p]]
+    pj = json.dumps({"contentVersion": "02.001.000", "localizedParameters": {"en-US": {"titleName": "PS5 Game"}}}).encode()
+    monkeypatch.setattr(F, "ftp_ls_safe", ls)
+    monkeypatch.setattr(F, "ftp_read_all", lambda ftp, p: pj if p.endswith(".json") else b"not an sfo")
+    monkeypatch.setattr(F, "open_ftp", lambda t: ({}, object()))
+    monkeypatch.setattr(F, "ftp_quit", lambda ftp: None)
+    r = client.get("/api/games?target=ps5", base_url=base).get_json()
+    g = {x["id"]: x for x in r["games"]}
+    assert g["PPSA01234"]["title"] == "PS5 Game" and g["PPSA01234"]["version"] == "02.00" and g["PPSA01234"]["saves"] == ["10000001"]
+    assert g["CUSA00002"]["saves"] == ["10000001"] and g["CUSA00002"]["size"] == 7000      # bad sfo: still listed
+
+
+def test_ps5_restore_refused(client, base):
+    r = client.post("/api/saves/restore", base_url=base, json={"file": "x/y/z.zip", "target": "ps5"}).get_json()
+    assert not r["ok"] and "PS5" in r["error"]
