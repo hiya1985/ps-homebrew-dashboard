@@ -175,7 +175,11 @@ def _ensure_server(console_ip):
     ip = _lan_ip_towards(console_ip)
     if _server["srv"] and _server["ip"] == ip:
         return ip, _server["port"]
-    if _server["srv"] and any(s.get("host") != console_ip for s in SHARES.values()):
+    now = time.time()
+    # only a download that's really going on counts (fetched in the last 5 min, not all sent):
+    # an install whose page was closed must not block other consoles for hours
+    if _server["srv"] and any(s.get("host") != console_ip and now - s["last"] < 300 and s["sent"] < s["size"]
+                              for s in SHARES.values()):
         # moving the server to another network card would cut off that console's download
         raise OSError("an install to another console is still being served from this PC; "
                       "let it finish (or cancel it) first")

@@ -1309,5 +1309,9 @@ def test_two_consoles_same_task_number_and_shares():
     try:
         with pytest.raises(OSError):
             R._ensure_server("127.0.0.1")
+        R.SHARES["ta"]["last"] = time.time() - 3600        # abandoned (page closed): no longer blocks
+        R._server.update(srv=None)
+        ip, port = R._ensure_server("127.0.0.1")
+        R._stop_server()
     finally:
         R._server.clear(); R._server.update(saved); R.SHARES.pop("ta", None)
