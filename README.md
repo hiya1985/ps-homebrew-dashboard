@@ -152,7 +152,7 @@ git push origin v1.1.0
 
 ## Changelog
 
-### Unreleased
+### [v1.5.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.5.0) (2026-12-02)
 
 - **Back up all saves** at once: every game and user, one restorable backup per game plus one zip with all of them.
 - **Store:** "only updates" filter, and "Download to PC" saves the .pkg to your packages folder.
