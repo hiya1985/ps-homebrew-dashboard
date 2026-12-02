@@ -18,13 +18,16 @@ For offline use only; don't use the memory editor in online games.
 | FTP file manager (browse, upload files/folders by drag and drop, download, rename/move, delete, mkdir, edit text files, recursive search) | ✅ | ✅ | `ftplib` |
 | Installed games & apps (title, version, update, size, icon) | ✅ | ✅ | FTP (`app.pkg` / `param.json`) |
 | Check installed games for newer updates; uninstall a game or its update | ✅ | — | Sony update server; RPI |
-| Save backup / restore (zip on this PC, automatic backup before restore) | ✅ | — | FTP |
+| Save backup / restore (zip on this PC, automatic backup before restore); back up all saves at once | ✅ | — | FTP |
 | Automatic save backups of chosen games when the PS4 turns on (keeps the newest N) | ✅ | — | ping + FTP |
 | Captures: screenshots and videos per game, full-size viewer, download | ✅ | — | FTP |
 | Package browser + upload to `/data/pkg` (firmware check, progress, cancel) | ✅ | ✅ | FTP |
 | Install packages straight from this PC (with Remote Package Installer on the PS4) | ✅ | — | RPI, port 12800 |
-| Homebrew store: browse a catalog and install on the PS4 | ✅† | — | PKG-Zone catalog or store.db + RPI |
+| Homebrew store: browse a catalog, show only updates, install on the PS4 or download the .pkg to this PC | ✅† | — | PKG-Zone catalog or store.db + RPI |
 | GoldHEN plugins: turn on/off per game, add, remove | ✅ | — | `plugins.ini` over FTP |
+| GoldHEN game patches (60 FPS, resolution, …): get them for your games and turn each on/off | ✅ | — | PS-Game-Patch list from GitHub + `game_patch` plugin |
+| Cheat downloads for your installed games | ✅ | — | GoldHEN cheat repository on GitHub |
+| Trophy viewer (per user, per game) | ✅ | — | `trophy_local.db` over FTP, read-only |
 | Live kernel log (klog) with filter and save | ✅ | ✅ | port 3232 / 9081 |
 | Tools page: where to get common homebrew (`tools.json`), add payloads to favourites, add your own | ✅ | ✅ | links |
 | Storage overview | ✅ | — | FTP |
@@ -38,6 +41,7 @@ For offline use only; don't use the memory editor in online games.
 | Phone access (opt-in): use it from a phone on your home network after pairing | ✅ | ✅ | pairing code |
 | Several consoles: save PS4s / PS5s by name and switch | ✅ | ✅ | `data/profiles.json` |
 | Desktop notifications when backups, installs or auto-send finish | ✅ | ✅ | Windows notifications |
+| One-click update of the dashboard (Windows .exe; checked against GitHub's SHA-256) | ✅ | ✅ | GitHub releases |
 
 \* auto-send is PS4 only.
 
@@ -147,6 +151,15 @@ git push origin v1.1.0
 ```
 
 ## Changelog
+
+### Unreleased
+
+- **Back up all saves** at once: every game and user, one restorable backup per game plus one zip with all of them.
+- **Store:** "only updates" filter, and "Download to PC" saves the .pkg to your packages folder.
+- **GoldHEN game patches:** download the PS-Game-Patch list, copy a game's patches to the console and turn each one on or off.
+- **Cheat downloads:** find GoldHEN cheat files for your installed games and put them on the console.
+- **Trophy viewer:** each user's trophies per game (read-only).
+- **One-click update** in the Windows .exe: downloads the new version, checks its SHA-256 and restarts.
 
 ### [v1.4.1](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.4.1) (2026-12-02)
 - **Store works again:** the store now reads the PKG-Zone website's catalog

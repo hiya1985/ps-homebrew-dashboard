@@ -390,7 +390,7 @@ PORT = 8777
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 ACCESS = access.Access(PORT, HOME_DIR / "data" / "sessions.json", read_json, atomic_write_json)
 PAIR_OPEN = ("/pair", "/api/pair")              # the only things an unpaired device may load
-LOCAL_ONLY = ("/api/access",)                   # managing phone access: from this PC only
+LOCAL_ONLY = ("/api/access", "/api/update/install")   # phone access and self-update: from this PC only
 
 
 @app.before_request
@@ -426,7 +426,7 @@ def _guard():
     if not ACCESS.bound_lan or not ACCESS.remote_allowed(remote):
         abort(403)
     if request.path.startswith(LOCAL_ONLY):
-        return err("phone access can only be managed from the PC", 403)
+        return err("this can only be done from the PC", 403)
     if request.path in PAIR_OPEN:
         return None
     if not ACCESS.valid(request.cookies.get(access.COOKIE)):

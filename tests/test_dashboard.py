@@ -1361,3 +1361,375 @@ def test_two_consoles_same_task_number_and_shares():
         R._stop_server()
     finally:
         R._server.clear(); R._server.update(saved); R.SHARES.pop("ta", None)
+
+
+# ---------------------------------------------------------------- back up all saves
+def _ndjson_lines(data):
+    return [json.loads(l) for l in data.decode().splitlines() if l.strip()]
+
+
+@pytest.fixture
+def backup_all_fakes(monkeypatch):
+    """A console with one user and two save folders (plus junk the endpoint must skip)."""
+    calls = {"open": 0, "quit": 0, "backup": []}
+
+    class FakeFTP:
+        pass
+
+    def fake_open(target):
+        calls["open"] += 1
+        return {}, FakeFTP()
+
+    def fake_ls(ftp, path):
+        if path == "/user/home/1000abcd/savedata":
+            return [{"name": "TESTALL01", "type": "dir", "size": 0},
+                    {"name": "TESTALL02", "type": "dir", "size": 0},
+                    {"name": "bad id!", "type": "dir", "size": 0},          # not a title ID: skipped
+                    {"name": "TESTALL03", "type": "file", "size": 5}]       # a file, not a save folder
+        return None                                                           # no savedata_prospero
+
+    def fake_backup(ftp, gid, uid, user="", title="", note="", auto=False, tag=None):
+        calls["backup"].append({"gid": gid, "uid": uid, "user": user, "title": title, "tag": tag})
+        path = F._backup_dir(gid, uid) / f"{gid}_test_{tag}.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("savedata/sdimg_a", b"save " + gid.encode())
+        return path, [("savedata/sdimg_a", 10)]
+
+    monkeypatch.setattr(F, "open_ftp", fake_open)
+    monkeypatch.setattr(F, "ftp_quit", lambda ftp: calls.__setitem__("quit", calls["quit"] + 1))
+    monkeypatch.setattr(F, "_usernames", lambda ftp: {"1000abcd": "alice"})
+    monkeypatch.setattr(F, "ftp_ls_safe", fake_ls)
+    monkeypatch.setattr(F, "do_backup", fake_backup)
+    monkeypatch.setattr(F, "_games_cache", lambda: {"TESTALL01": {"title": "Game One"},
+                                                    "patch:TESTALL02": {"title": "x"}})
+    monkeypatch.setattr(F, "notify_user", lambda *a, **k: None)
+    root = F.DATA / "backups"
+    before = set((root / "_all").glob("*")) if (root / "_all").exists() else set()
+    yield calls
+    import shutil
+    for gid in ("TESTALL01", "TESTALL02"):
+        shutil.rmtree(root / gid, ignore_errors=True)
+    if (root / "_all").exists():
+        for p in (root / "_all").glob("*"):
+            if p not in before:
+                p.unlink()
+
+
+def test_backup_all_streams_progress_and_bundle(client, base, backup_all_fakes):
+    calls = backup_all_fakes
+    r = client.post("/api/saves/backup-all", base_url=base, json={})
+    assert r.status_code == 200
+    lines = _ndjson_lines(r.data)
+    assert lines[0] == {"total": 2}
+    prog = [l for l in lines if "done" in l]
+    assert [(p["done"], p["id"], p["user"], p["files"]) for p in prog] == [
+        (1, "TESTALL01", "alice", 1), (2, "TESTALL02", "alice", 1)]
+    end = lines[-1]
+    assert end["finished"] and end["count"] == 2 and end["failed"] == []
+    assert end["bundle"].startswith("_all/all-saves_") and end["bundle"].endswith(".zip")
+    # titles come from the games cache; a patch entry never names a game
+    assert [(c["title"], c["tag"]) for c in calls["backup"]] == [("Game One", "all"), ("", "all")]
+    bundle = F.DATA / "backups" / end["bundle"]
+    with zipfile.ZipFile(bundle) as z:
+        names = sorted(z.namelist())
+    assert names == ["TESTALL01/1000abcd/TESTALL01_test_all.zip", "TESTALL02/1000abcd/TESTALL02_test_all.zip"]
+    assert not list(bundle.parent.glob("*.part"))
+    assert not F.SAVE_LOCK.locked() and calls["quit"] >= 1
+
+
+def test_backup_all_lock_released_when_client_stops_early(client, base, backup_all_fakes):
+    r = client.post("/api/saves/backup-all", base_url=base, json={}, buffered=False)
+    it = iter(r.response)
+    assert json.loads(next(it)) == {"total": 2}
+    assert F.SAVE_LOCK.locked()                                       # the job is still running
+    r.close()                                                         # the page went away
+    assert not F.SAVE_LOCK.locked()
+    assert len(backup_all_fakes["backup"]) <= 1                       # stopped, didn't carry on
+
+
+def test_backup_all_lock_released_when_never_read(client, base, backup_all_fakes):
+    r = client.post("/api/saves/backup-all", base_url=base, json={}, buffered=False)
+    r.close()                                                         # closed before the first line
+    assert not F.SAVE_LOCK.locked() and backup_all_fakes["quit"] == 1
+
+
+def test_backup_all_lost_connection_is_fatal_and_releases(client, base, backup_all_fakes, monkeypatch):
+    calls = backup_all_fakes
+    first = F.open_ftp
+
+    def flaky_open(target):
+        if calls["open"]:
+            raise OSError("console went away")
+        return first(target)
+    monkeypatch.setattr(F, "open_ftp", flaky_open)
+    monkeypatch.setattr(F, "do_backup", lambda *a, **k: (_ for _ in ()).throw(F.ftplib.error_temp("421 timeout")))
+    lines = _ndjson_lines(client.post("/api/saves/backup-all", base_url=base, json={}).data)
+    assert lines[1]["error"].startswith("421") and lines[-1]["fatal"]
+    assert "lost the FTP connection" in lines[-1]["error"]
+    assert not any(l.get("finished") for l in lines)
+    assert not F.SAVE_LOCK.locked()
+
+
+def test_backup_all_refused_while_another_save_job_runs(client, base, backup_all_fakes):
+    F.SAVE_LOCK.acquire()
+    try:
+        r = client.post("/api/saves/backup-all", base_url=base, json={})
+        assert r.status_code == 409 and "another save" in r.get_json()["error"]
+        assert backup_all_fakes["open"] == 0                          # never even connected
+    finally:
+        F.SAVE_LOCK.release()
+
+
+def test_backup_all_connect_failure_releases_lock(client, base, monkeypatch):
+    monkeypatch.setattr(F, "open_ftp", lambda t: (_ for _ in ()).throw(OSError("no route")))
+    r = client.post("/api/saves/backup-all", base_url=base, json={})
+    assert r.status_code == 502 and not F.SAVE_LOCK.locked()
+
+
+# ---------------------------------------------------------------- store: download a .pkg to this PC
+@pytest.fixture
+def store_dl(client, base, monkeypatch, tmp_path):
+    import io
+    import store as S
+    S._json_path().unlink(missing_ok=True)
+    _fake_catalog(S._db_path())
+    pkgs = tmp_path / "pkgs"
+    pkgs.mkdir()
+    assert client.post("/api/config", base_url=base, json={"ps4": {"pkg_dirs": [str(pkgs)]}}).get_json()["ok"]
+    state = {"body": b"", "opened": [], "handlers": []}
+
+    class Resp:
+        def __init__(self, body):
+            self._b = io.BytesIO(body)
+            self.headers = {"Content-Length": str(len(body))}
+
+        def read(self, n=-1):
+            return self._b.read(n)
+
+        def close(self):
+            pass
+
+    class Opener:
+        def open(self, req, timeout=None):
+            state["opened"].append(req.full_url)
+            return Resp(state["body"])
+
+    def fake_build_opener(*handlers):
+        state["handlers"].extend(handlers)
+        return Opener()
+    monkeypatch.setattr(S.urllib.request, "build_opener", fake_build_opener)
+    monkeypatch.setattr(S.urllib.request, "urlopen", lambda *a, **k: pytest.fail("real network call"))
+    yield pkgs, state
+    S._db_path().unlink(missing_ok=True)
+
+
+def test_store_download_saves_pkg(client, base, store_dl):
+    import store as S
+    pkgs, state = store_dl
+    state["body"] = b"\x7fCNT" + b"\0" * 5000
+    lines = _ndjson_lines(client.post("/api/store/download", base_url=base, json={"id": "APOL00004"}).data)
+    assert lines[0]["name"] == "Apollo" and lines[0]["total"] == 5004
+    end = lines[-1]
+    assert end.get("finished") and end["name"] == "APOL00004_v2.50.pkg" and end["got"] == 5004
+    assert state["opened"] == ["https://x/apollo.pkg"] and S._PublicRedirects in state["handlers"]
+    assert (pkgs / "APOL00004_v2.50.pkg").read_bytes() == state["body"]
+    assert sorted(p.name for p in pkgs.iterdir()) == ["APOL00004_v2.50.pkg"]       # no .part left
+    assert S._dl_lock.acquire(blocking=False)                                      # lock freed
+    S._dl_lock.release()
+
+
+@pytest.mark.parametrize("body,needle", [
+    (b"<html>bot check</html>", "isn't a PS4 package"),
+    (b"\x7fCN", "empty"),                                       # shorter than the magic
+])
+def test_store_download_rejects_non_pkg(client, base, store_dl, body, needle):
+    import store as S
+    pkgs, state = store_dl
+    state["body"] = body
+    lines = _ndjson_lines(client.post("/api/store/download", base_url=base, json={"id": "APOL00004"}).data)
+    assert needle in lines[-1]["error"] and not any(l.get("finished") for l in lines)
+    assert list(pkgs.iterdir()) == []
+    assert S._dl_lock.acquire(blocking=False)
+    S._dl_lock.release()
+
+
+def test_store_download_needs_folder_and_known_item(client, base, store_dl):
+    pkgs, state = store_dl
+    r = client.post("/api/store/download", base_url=base, json={"id": "NOPE00001"})
+    assert r.status_code == 404
+    client.post("/api/config", base_url=base, json={"ps4": {"pkg_dirs": []}})
+    r = client.post("/api/store/download", base_url=base, json={"id": "APOL00004"}).get_json()
+    assert not r["ok"] and "package folder" in r["error"]
+    assert state["opened"] == []
+
+
+@pytest.mark.parametrize("newurl,ok", [
+    ("http://192.168.1.1/x.pkg", False),
+    ("http://127.0.0.1:8777/api/config", False),
+    ("http://localhost/x.pkg", False),
+    ("http://[::1]/x.pkg", False),
+    ("http://2130706433/x.pkg", False),                          # 127.0.0.1 as one number
+    ("http://10.0.0.5/x.pkg", False),
+    ("http://169.254.169.254/latest", False),
+    ("http://router.lan/x.pkg", False),
+    ("file:///c:/windows/win.ini", False),
+    ("https://cdn.example.org/x.pkg", True),
+])
+def test_store_download_redirects_stay_public(newurl, ok):
+    import urllib.request
+    import store as S
+    h = S._PublicRedirects()
+    req = urllib.request.Request("https://x.example/apollo.pkg")
+    if ok:
+        assert h.redirect_request(req, None, 302, "Found", {}, newurl).full_url == newurl
+    else:
+        with pytest.raises(ValueError):
+            h.redirect_request(req, None, 302, "Found", {}, newurl)
+
+
+# ---------------------------------------------------------------- one-click self-update
+@pytest.fixture
+def self_update(monkeypatch, tmp_path):
+    import hashlib
+    import io
+    import subprocess
+    import sys
+    exe = tmp_path / "PS-Homebrew-Dashboard-v1.0.0.exe"
+    exe.write_bytes(b"MZ old")
+    name = "PS-Homebrew-Dashboard-v99.0.0.exe"
+    st = {"body": b"MZ" + b"\x90" * 3000, "digest": None, "url": None, "popen": [], "timers": [],
+          "downloads": [], "api": 0, "dir": tmp_path, "name": name}
+
+    def release():
+        body = st["body"]
+        return {"tag_name": "v99.0.0", "assets": [{
+            "name": name, "size": len(body),
+            "digest": st["digest"] or "sha256:" + hashlib.sha256(body).hexdigest(),
+            "browser_download_url": st["url"] or f"https://github.com/{F.C.REPO}/releases/download/v99.0.0/{name}"}]}
+
+    def fake_urlopen(req, timeout=None):
+        st["api"] += 1
+        assert req.full_url == f"https://api.github.com/repos/{F.C.REPO}/releases/latest"
+        return io.BytesIO(json.dumps(release()).encode())
+
+    class Opener:
+        def open(self, req, timeout=None):
+            st["downloads"].append(req.full_url)
+            return io.BytesIO(st["body"])
+
+    class FakeTimer:
+        def __init__(self, *a, **k):
+            st["timers"].append(a)
+
+        def start(self):
+            pass                                                   # never os._exit in tests
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(F, "_can_self_update", lambda: True)
+    monkeypatch.setattr(F.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(F.urllib.request, "build_opener", lambda *h: Opener())
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: st["popen"].append((a, k)))
+    monkeypatch.setattr(subprocess, "DETACHED_PROCESS", 8, raising=False)            # Linux CI
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
+    monkeypatch.setattr(threading, "Timer", FakeTimer)
+    monkeypatch.setattr(F.os, "_exit", lambda code=0: pytest.fail("os._exit called"))
+    yield st
+    # a successful install keeps these held until the (faked) exit: free them for the next test
+    import store
+    import ghextras
+    stopping = F._STOPPING.is_set()
+    F._STOPPING.clear()
+    if stopping:
+        for lk in (F.SAVE_LOCK, store._dl_lock, ghextras._dl_lock, F._self_update_lock):
+            if lk.locked():
+                lk.release()
+
+
+def test_update_install_refused_when_not_frozen(client, base, monkeypatch):
+    import sys
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(F.urllib.request, "urlopen", lambda *a, **k: pytest.fail("network call"))
+    monkeypatch.setattr(F.urllib.request, "build_opener", lambda *a, **k: pytest.fail("network call"))
+    r = client.post("/api/update/install", base_url=base, json={}).get_json()
+    assert r["ok"] is False and "Windows .exe" in r["error"]
+
+
+def test_update_install_downloads_checks_and_starts(client, base, self_update):
+    st = self_update
+    r = client.post("/api/update/install", base_url=base, json={})
+    j = r.get_json()
+    assert r.status_code == 200 and j["ok"] and j["version"] == "99.0.0" and j["checked"] is True
+    dest = st["dir"] / st["name"]
+    assert dest.read_bytes() == st["body"] and j["file"] == str(dest)
+    assert not list(st["dir"].glob("*.part"))
+    assert len(st["popen"]) == 1
+    args, kw = st["popen"][0]
+    assert kw["env"]["PSHD_NEW"] == str(dest) and str(dest) not in " ".join(args[0])   # path never in the command
+    assert len(st["timers"]) == 1
+    # until the exit: no second update, no new save job or download, no other change
+    assert F._self_update_lock.locked() and F.SAVE_LOCK.locked() and F._STOPPING.is_set()
+    r = client.post("/api/update/install", base_url=base, json={})
+    assert r.status_code == 503 and len(st["popen"]) == 1
+    assert client.post("/api/config", base_url=base, json={}).status_code == 503
+    assert client.get("/api/config", base_url=base).status_code == 200
+
+
+def test_update_install_reuses_checked_download(client, base, self_update):
+    st = self_update
+    (st["dir"] / st["name"]).write_bytes(st["body"])                     # an earlier try got it
+    st["body"] = b"MZ" + b"\0" * 10                                       # a re-download would fail the checks
+    r = client.post("/api/update/install", base_url=base, json={}).get_json()
+    assert r["ok"] and len(st["popen"]) == 1
+
+
+@pytest.mark.parametrize("change,needle", [
+    ({"digest": "sha256:" + "0" * 64}, "checksum"),
+    ({"body": b"<html>not an exe</html>"}, "Windows program"),
+])
+def test_update_install_rejects_bad_download(client, base, self_update, change, needle):
+    st = self_update
+    st.update(change)
+    r = client.post("/api/update/install", base_url=base, json={})
+    j = r.get_json()
+    assert r.status_code == 502 and j["ok"] is False and needle in j["error"]
+    assert sorted(p.name for p in st["dir"].iterdir()) == ["PS-Homebrew-Dashboard-v1.0.0.exe"]   # no .exe/.part
+    assert st["popen"] == [] and st["timers"] == []
+    assert F._self_update_lock.acquire(blocking=False)
+    F._self_update_lock.release()
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example/PS-Homebrew-Dashboard-v99.0.0.exe",
+    "https://github.com/someone-else/fork/releases/download/v99.0.0/PS-Homebrew-Dashboard-v99.0.0.exe",
+    "http://github.com/{repo}/releases/download/v99.0.0/PS-Homebrew-Dashboard-v99.0.0.exe",
+])
+def test_update_install_refuses_foreign_asset_url(client, base, self_update, url):
+    st = self_update
+    st["url"] = url.format(repo=F.C.REPO)
+    r = client.post("/api/update/install", base_url=base, json={})
+    assert r.status_code == 404 and r.get_json()["ok"] is False
+    assert st["downloads"] == [] and st["popen"] == [] and st["timers"] == []
+
+
+def test_update_install_waits_for_save_jobs(client, base, self_update):
+    F.SAVE_LOCK.acquire()
+    try:
+        assert client.post("/api/update/install", base_url=base, json={}).status_code == 409
+    finally:
+        F.SAVE_LOCK.release()
+    assert self_update["api"] == 0 and self_update["popen"] == []
+
+
+def test_update_install_only_from_this_pc(lan, base, monkeypatch):
+    pc, phone, url = lan
+    asked = []
+    monkeypatch.setattr(F, "_can_self_update", lambda: asked.append(1) or True)
+    assert phone.post("/api/update/install", base_url=url, json={}).status_code == 403
+    code = pc.post("/api/access/code", base_url=base).get_json()["code"]          # even a paired phone
+    assert phone.post("/api/pair", base_url=url, json={"code": code}).get_json()["ok"]
+    r = phone.post("/api/update/install", base_url=url, json={})
+    assert r.status_code == 403 and "from the PC" in r.get_json()["error"]
+    assert asked == []

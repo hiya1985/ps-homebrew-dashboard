@@ -9,6 +9,7 @@ With Remote Package Installer running, "Install on PS4" asks the console to
 download the package straight from the store; otherwise use the download
 link and the Packages page.
 """
+import http.client
 import ipaddress
 import json
 import re
@@ -19,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
@@ -98,7 +100,7 @@ def _http_url(u, public_only=False):
 
 def read_catalog(path):
     """Rows of the 'homebrews' table as dicts (only the columns we use)."""
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
     deadline = time.time() + 5
     # a catalog is a file from the internet: no triggers/views from it, and stop
     # any query that runs too long (e.g. a view built to never finish)
@@ -251,6 +253,160 @@ def api_store():
             return F.err(f"the cached catalog can't be read ({e}). Press Load catalog again.", 500)
     return jsonify({"ok": True, "items": items, "source": src, "loaded": True,
                     "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))})
+
+
+class _PublicRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a download's redirects only to public internet addresses."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _http_url(newurl, public_only=True):
+            raise ValueError("the download was redirected to a local address; stopped")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _public_socket(address, *args, **kwargs):
+    """socket.create_connection, but only to a public internet address. Checked on
+    the address actually connected to, so a host name that resolves (or later
+    re-resolves) to this PC or the home network is refused too."""
+    sock = socket.create_connection(address, *args, **kwargs)
+    try:
+        ip = ipaddress.ip_address(sock.getpeername()[0].split("%", 1)[0])
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            raise OSError("that address is on this PC or your home network; refused")
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+class _PublicHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = _public_socket
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = _public_socket
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PublicHTTPConnection, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PublicHTTPSConnection, req, context=self._context)
+
+
+def public_opener():
+    """An opener for downloads this PC makes from catalog links: public addresses
+    only (first request and every redirect), no proxies from the environment."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _PublicRedirects,
+                                       _PublicHTTPHandler, _PublicHTTPSHandler)
+
+
+_dl_lock = threading.Lock()
+
+
+def _pkg_folder():
+    dirs = [d for d in C.load_config()["ps4"].get("pkg_dirs", []) if d]
+    if not dirs:
+        raise ValueError("set a package folder in Settings first (Packages → folders on this PC)")
+    from pathlib import Path
+    p = Path(dirs[0])
+    if not p.is_dir():
+        raise ValueError(f"the package folder {p} doesn't exist")
+    return p
+
+
+@bp.post("/api/store/download")
+def api_store_download():
+    """Download a store item's .pkg into the first package folder (Packages page),
+    so it can be sent to the console without Remote Package Installer. Streams
+    progress; closing the page stops the download and removes the partial file."""
+    iid = str((request.get_json(force=True, silent=True) or {}).get("id", ""))
+    with _lock:
+        path = _cached()
+        if not path.exists():
+            return F.err("load the catalog first")
+        try:
+            item = next((i for i in read_any(path) if i["id"] == iid), None)
+        except Exception as e:
+            return F.err(f"the cached catalog can't be read ({e}). Press Reload catalog.", 500)
+    if not item:
+        return F.err("that item isn't in the catalog", 404)
+    if not _http_url(item["package"], public_only=True):
+        return F.err("this item's download address isn't a public internet address")
+    try:
+        folder = _pkg_folder()
+    except ValueError as e:
+        return F.err(str(e))
+    if not _dl_lock.acquire(blocking=False):
+        return F.err("another store download is running; wait for it to finish", 409)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{item['id']}_v{item['version'] or 'latest'}")[:80]
+    dest = folder / f"{safe}.pkg"
+    tmp = folder / f"{safe}.pkg.part"
+    opener = public_opener()
+    try:
+        r = opener.open(urllib.request.Request(item["package"], headers={"User-Agent": "ps-homebrew-dashboard"}),
+                        timeout=30)
+    except Exception as e:
+        _dl_lock.release()
+        return F.err(f"couldn't start the download: {e}", 502)
+    try:
+        total = max(0, int(r.headers.get("Content-Length") or 0))
+    except ValueError:
+        total = 0                                  # a junk header: just no progress percentage
+    done = []
+
+    def finish():
+        if not done:
+            done.append(1)
+            r.close()
+            tmp.unlink(missing_ok=True)
+            _dl_lock.release()
+
+    def gen():
+        got, last = 0, 0.0
+        try:
+            yield F.jl({"name": item["name"], "total": total, "file": str(dest)})
+            with open(tmp, "wb") as f:
+                head = b""
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    if len(head) < 4:
+                        head += chunk[:4 - len(head)]
+                        if len(head) >= 4 and head != b"\x7fCNT":
+                            yield F.jl({"error": "that download isn't a PS4 package; stopped"})
+                            return
+                    f.write(chunk)
+                    got += len(chunk)
+                    if time.time() - last > 0.5:
+                        last = time.time()
+                        yield F.jl({"got": got, "total": total})
+            if total and got != total:
+                yield F.jl({"error": f"the download ended early ({got} of {total} bytes)"})
+                return
+            if got < 4:
+                yield F.jl({"error": "the download was empty"})
+                return
+            tmp.replace(dest)
+            F.log_event("package", f"store download: {item['name']} {item['version']} -> {dest}")
+            yield F.jl({"finished": True, "got": got, "file": str(dest), "name": dest.name})
+        except Exception as e:
+            yield F.jl({"error": f"download failed: {e}"})
+        finally:
+            finish()
+
+    resp = F.ndjson(gen())
+    resp.call_on_close(finish)
+    return resp
 
 
 @bp.post("/api/store/install")

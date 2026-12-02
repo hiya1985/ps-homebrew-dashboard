@@ -55,6 +55,7 @@ def init(app, ctx):
     for sub in ("payloads", "backups", "cache/icons"):
         (DATA / sub).mkdir(parents=True, exist_ok=True)
     app.register_blueprint(bp)
+    app.before_request(_refuse_while_stopping)
     import pointers                        # pointer scan (its own module; needs the helpers above)
     import cheatfiles                      # GoldHEN / PS4 Cheater cheat files
     import remoteinstall                   # install packages via Remote Package Installer
@@ -64,6 +65,8 @@ def init(app, ctx):
     gamemanager.init(app)
     import store                           # homebrew store
     store.init(app)
+    import ghextras                        # GoldHEN game patches, cheat downloads, trophies
+    ghextras.init(app)
     pointers.init(app)
     cheatfiles.init(app)
     remoteinstall.init(app)
@@ -913,6 +916,93 @@ def api_saves_backup():
         ftp_quit(ftp)
 
 
+@bp.post("/api/saves/backup-all")
+def api_saves_backup_all():
+    """Back up every game's saves for every user: one normal (restorable) backup
+    per game and user, plus one zip that holds all of them. Streams progress."""
+    target = (request.get_json(force=True, silent=True) or {}).get("target", "ps4")
+    if not SAVE_LOCK.acquire(timeout=5):
+        return err("another save backup or restore is running (maybe the automatic one). Try again in a minute.", 409)
+    try:
+        conn = list(open_ftp(target))
+    except Exception as e:
+        SAVE_LOCK.release()
+        return err(e, 502)
+    released = []
+
+    def release():
+        if not released:
+            released.append(1)
+            ftp_quit(conn[1])
+            SAVE_LOCK.release()
+
+    def gen():
+        made, failed = [], []
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        try:
+            jobs, seen = [], set()
+            for uid, name in _usernames(conn[1]).items():
+                for folder in ("savedata", "savedata_prospero"):
+                    for e in ftp_ls_safe(conn[1], f"/user/home/{uid}/{folder}") or []:
+                        if e["type"] == "dir" and SAFE_ID.match(e["name"]) and (e["name"], uid) not in seen:
+                            seen.add((e["name"], uid))
+                            jobs.append((e["name"], uid, name))
+            titles = {}                                   # names from the games list cache, if it has them
+            try:
+                for k, v in _games_cache().items():
+                    parts = k.split(":")
+                    gid = parts[1] if parts[0] == "ps5" else (None if parts[0] == "patch" else parts[0])
+                    if gid and isinstance(v, dict) and v.get("title"):
+                        titles[gid] = v["title"]
+            except Exception:
+                pass
+            yield jl({"total": len(jobs)})
+            for i, (gid, uid, name) in enumerate(jobs):
+                msg = {"done": i + 1, "id": gid, "user": name}
+                try:
+                    path, files = do_backup(conn[1], gid, uid, user=name, title=titles.get(gid, ""),
+                                            note=f"backup of all saves, {stamp}", tag="all")
+                    made.append(path)
+                    msg["files"] = len(files)
+                except ValueError:
+                    msg["skipped"] = "no save files"
+                except ftplib.all_errors as e:
+                    failed.append(f"{gid}/{name}")
+                    msg["error"] = str(e)
+                    try:                                  # the connection may be broken: start a fresh one
+                        ftp_quit(conn[1])
+                        conn[:] = open_ftp(target)
+                    except Exception as e2:
+                        yield jl(msg)
+                        yield jl({"error": f"lost the FTP connection: {e2}", "fatal": True})
+                        return
+                yield jl(msg)
+            bundle = ""
+            if made:
+                d = DATA / "backups" / "_all"
+                d.mkdir(parents=True, exist_ok=True)
+                out = d / f"all-saves_{datetime.now():%Y%m%d-%H%M%S}.zip"
+                tmp = out.with_suffix(".part")
+                try:
+                    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:   # already compressed
+                        for p in made:
+                            zf.write(p, p.relative_to(DATA / "backups").as_posix())
+                    tmp.replace(out)
+                finally:
+                    tmp.unlink(missing_ok=True)
+                bundle = out.relative_to(DATA / "backups").as_posix()
+            log_event("save", f"backed up all saves: {len(made)} game(s)" + (f", {len(failed)} failed" if failed else ""),
+                      ok=not failed)
+            notify_user("Save backup finished", f"{len(made)} game(s) backed up" + (f", {len(failed)} failed" if failed else ""))
+            yield jl({"finished": True, "count": len(made), "failed": failed, "bundle": bundle})
+        finally:
+            release()
+
+    resp = ndjson(gen())
+    resp.call_on_close(release)
+    return resp
+
+
 @bp.get("/api/saves/download")
 def api_saves_download():
     try:
@@ -1342,7 +1432,167 @@ def api_update():
     newer = bool(d["latest"]) and _vtuple(d["latest"]) > _vtuple(C.VERSION)
     url = d["url"] if d["url"].startswith(f"https://github.com/{C.REPO}/") else f"https://github.com/{C.REPO}/releases/latest"
     return jsonify({"ok": True, "enabled": True, "current": C.VERSION, "latest": d["latest"],
-                    "newer": newer, "url": url})
+                    "newer": newer, "url": url, "installable": _can_self_update()})
+
+
+def _can_self_update():
+    import sys
+    return bool(getattr(sys, "frozen", False)) and os.name == "nt"
+
+
+_self_update_lock = threading.Lock()
+_STOPPING = threading.Event()           # set just before a self-update closes this process
+
+
+def _refuse_while_stopping():
+    if _STOPPING.is_set() and request.method not in ("GET", "HEAD", "OPTIONS"):
+        return err("the dashboard is restarting for an update; try again in a few seconds", 503)
+    return None
+
+
+class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise ValueError("the download was redirected away from HTTPS; stopped")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _update_blocker():
+    """Why the dashboard can't restart right now ("" = it can)."""
+    import lifetime
+    import store
+    import ghextras
+    if FREEZER.items or SAVE_LOCK.locked() or WATCH.busy:
+        return ("something is running (frozen values, a save backup/restore or an auto-send). "
+                "Let it finish, then update.")
+    busy = [r["path"] for r in lifetime.open_requests() if r["path"] != "/api/update/install"]
+    if busy or store._dl_lock.locked() or ghextras._dl_lock.locked():
+        return ("a transfer is still running (" + (", ".join(sorted(set(busy))) or "a download") +
+                "). Let it finish or close that page, then update.")
+    return ""
+
+
+def _sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _download_exe(url, tmp, dest, size, want):
+    import hashlib
+    h, got = hashlib.sha256(), 0
+    try:
+        opener = urllib.request.build_opener(_HttpsOnlyRedirects)
+        with opener.open(urllib.request.Request(url, headers={"User-Agent": "ps-homebrew-dashboard"}),
+                         timeout=30) as r, open(tmp, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                if got == 0 and not chunk.startswith(b"MZ"):
+                    raise ValueError("the download isn't a Windows program")
+                got += len(chunk)
+                if got > 500 * 1024 * 1024:
+                    raise ValueError("the download is unexpectedly large")
+                h.update(chunk)
+                f.write(chunk)
+        if got != size:
+            raise ValueError(f"the download is incomplete ({got} of {size} bytes)")
+        if h.hexdigest() != want:
+            raise ValueError("the download doesn't match GitHub's checksum")
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@bp.post("/api/update/install")
+def api_update_install():
+    """Windows .exe only: download the newest release's .exe next to this one,
+    check its size and SHA-256 (from GitHub), start it, and close this one.
+    The old .exe is kept; settings and data are shared (same folder)."""
+    import sys
+    if not _can_self_update():
+        return err("One-click update works in the Windows .exe. Running from source: download the new "
+                   "zip from the release page (or git pull).")
+    busy = _update_blocker()
+    if busy:
+        return err(busy, 409)
+    if not _self_update_lock.acquire(blocking=False):
+        return err("an update is already being downloaded", 409)
+    keep_lock = False
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{C.REPO}/releases/latest",
+                                     headers={"Accept": "application/vnd.github+json",
+                                              "User-Agent": "ps-homebrew-dashboard"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            rel = json.loads(r.read().decode("utf-8"))
+        latest = str(rel.get("tag_name") or "").lstrip("v")
+        if not latest or _vtuple(latest) <= _vtuple(C.VERSION):
+            return err("you already have the latest version")
+        if not re.fullmatch(r"\d+(\.\d+){1,3}", latest):
+            return err("unexpected release name")
+        name = f"PS-Homebrew-Dashboard-v{latest}.exe"
+        asset = next((a for a in rel.get("assets") or [] if isinstance(a, dict) and a.get("name") == name), None)
+        url = str((asset or {}).get("browser_download_url") or "")
+        if not asset or not url.startswith(f"https://github.com/{C.REPO}/releases/download/"):
+            return err(f"the release has no {name}; download it from the release page instead", 404)
+        size = int(asset.get("size") or 0)
+        digest = str(asset.get("digest") or "")
+        if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest) or not size:
+            return err("GitHub gives no checksum for this download, so it isn't installed automatically. "
+                       "Download it from the release page instead.", 502)
+        exe_dir = Path(sys.executable).resolve().parent
+        dest = exe_dir / name
+        tmp = exe_dir / (name + ".part")
+        want = digest[7:].lower()
+        if not (dest.is_file() and dest.stat().st_size == size and _sha256_file(dest) == want):
+            _download_exe(url, tmp, dest, size, want)    # (an earlier try may have it already)
+        busy = _update_blocker()                       # something may have started meanwhile
+        if busy:
+            return err(busy + " (the new version is downloaded; press Install update again)", 409)
+        # from here on nothing new may start: hold the job locks until the exit and
+        # refuse every other change (see _refuse_while_stopping)
+        import store
+        import ghextras
+        held = []
+        for lk in (SAVE_LOCK, store._dl_lock, ghextras._dl_lock):
+            if not lk.acquire(blocking=False):
+                for x in held:
+                    x.release()
+                return err("a job just started; press Install update again when it's done", 409)
+            held.append(lk)
+        _STOPPING.set()
+        # start the new version once this one has let go of the port; the path goes
+        # in an environment variable, so no quoting can turn it into a command
+        import base64
+        import subprocess
+        try:
+            script = "Start-Sleep -Seconds 3; Start-Process -FilePath $env:PSHD_NEW -ArgumentList '--no-browser'"
+            env = dict(os.environ, PSHD_NEW=str(dest))
+            subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand",
+                              base64.b64encode(script.encode("utf-16-le")).decode()],
+                             env=env, close_fds=True,
+                             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        except BaseException:
+            _STOPPING.clear()
+            for x in held:
+                x.release()
+            raise
+        keep_lock = True                              # a second update can't start either
+        threading.Timer(1.5, lambda: os._exit(0)).start()   # first: nothing below may stop the exit
+        try:
+            log_event("app", f"updating to v{latest} ({name}, sha256 {want[:16]}…)")
+        except Exception:
+            pass
+        return jsonify({"ok": True, "version": latest, "file": str(dest), "checked": True})
+    except Exception as e:
+        return err(f"update failed: {e}", 502)
+    finally:
+        if not keep_lock:
+            _self_update_lock.release()
 
 
 @bp.post("/api/payloads/add")

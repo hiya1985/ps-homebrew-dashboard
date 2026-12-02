@@ -140,6 +140,25 @@ async function backupSaves(uid){
   $("savesLog").textContent = r.ok ? `saved ${r.files} files (${SZ(r.size)}) to data\\backups\\${r.file.replaceAll("/","\\")}` : "error: "+r.error;
   if(r.ok){ openSaves(g.id); loadAllBackups(); }
 }
+async function backupAllSaves(btn){
+  if(!confirm(`Back up the saves of every game and user on the ${TARGET.toUpperCase()}? This can take a few minutes.`)) return;
+  btn.disabled = true; const log = $("bkAllLog"); log.textContent = "finding saves…";
+  try{
+    let total = 0, end = null;
+    await streamJSON("/api/saves/backup-all", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({target:TARGET})}, m => {
+      if(m.done && typeof m.done === "object"){ log.textContent = "error: " + (m.done.error || "failed"); return; }   // not a stream: an error reply
+      if(m.total != null){ total = m.total; log.textContent = `0 of ${total} games…`; }
+      if(m.done != null) log.textContent = `${m.done} of ${total}: ${m.id} (${m.user})${m.error ? " failed: " + m.error : ""}`;
+      if(m.finished) end = m;
+      if(m.error && m.fatal) log.textContent = "error: " + m.error;
+    });
+    if(end){
+      log.innerHTML = `backed up ${end.count} game save${end.count == 1 ? "" : "s"}` + (end.failed.length ? `, <b>${end.failed.length} failed</b> (${H(end.failed.join(", "))})` : "") +
+        (end.bundle ? ` · <a href="/api/saves/download?file=${encodeURIComponent(end.bundle)}">download all as one zip</a>` : "");
+    }
+    loadAllBackups();
+  }finally{ btn.disabled = false; }
+}
 async function restoreBackup(file){
   if(!confirm("Restore this backup to the console?\n\n"+file+"\n\nThis replaces the game's saves for this user: save files that aren't in the backup are removed.\nClose the game first. Your current saves are backed up automatically before anything changes.")) return;
   const log = $("savesCard").classList.contains("hidden") ? null : $("savesLog");
@@ -344,6 +363,22 @@ async function checkUpdate(force){
   } else b.classList.add("hidden");
   $("updStatus").textContent = !r.enabled ? "update check is off" : !r.ok ? r.error
     : r.newer ? "v" + r.latest + " is available" : "you have the latest version";
+  const ib = $("updInstallBtn");
+  if(ib) ib.classList.toggle("hidden", !(r.ok && r.enabled && r.newer && r.installable));
+}
+async function installUpdate(btn){
+  if(!confirm("Download the new version, close this one and start the new one? (Your settings and data stay; the old .exe is kept.)")) return;
+  btn.disabled = true; $("updStatus").textContent = "downloading the update…";
+  let r; try{ r = await api("/api/update/install", {method: "POST"}); }catch(e){ r = {ok: false, error: String(e)}; }
+  if(!r.ok){ btn.disabled = false; $("updStatus").textContent = "error: " + r.error; return; }
+  $("updStatus").textContent = "v" + r.version + " downloaded" + (r.checked ? " and checked" : "") + " — restarting, this page reloads in a few seconds…";
+  const t0 = Date.now();
+  const poll = async () => {
+    try{ const v = await api("/api/update"); if(v.current === r.version){ location.reload(); return; } }catch(e){}
+    if(Date.now() - t0 < 60000) setTimeout(poll, 2000);
+    else $("updStatus").textContent = "the new version didn't come up — start " + r.file + " yourself";
+  };
+  setTimeout(poll, 4000);
 }
 
 // ============================================================ CONSOLE DISCOVERY
@@ -532,7 +567,7 @@ async function loadStore(refresh){
     STORE_LOADED = true;
     if(!r.loaded){ $("storeStatus").textContent = `press Load catalog to download it from ${r.source}`; return; }
     STORE = r.items; STORE_SHOW = 60;
-    $("storeFilter").classList.remove("hidden"); $("storeKind").classList.remove("hidden");   // only useful once there's a catalog
+    ["storeFilter", "storeKind", "storeUpdWrap"].forEach(id => $(id).classList.remove("hidden"));   // only useful once there's a catalog
     const kinds = [...new Set(STORE.map(i => i.kind).filter(Boolean))].sort();
     $("storeKind").innerHTML = `<option value="">all types</option>` + kinds.map(k => `<option>${H(k)}</option>`).join("");
     $("storeStatus").textContent = `catalog from ${r.source}, updated ${r.updated}`;
@@ -542,7 +577,9 @@ async function loadStore(refresh){
 function renderStore(){
   const q = $("storeFilter").value.trim().toLowerCase(), k = $("storeKind").value;
   const inst = Object.fromEntries(GAMES.map(g => [g.id, g.patch_version || g.version]));
-  const list = STORE.filter(i => (!k || i.kind === k) && (!q || (i.name+" "+i.author+" "+i.desc+" "+i.id).toLowerCase().includes(q)));
+  const upd = $("storeUpd").checked;
+  const list = STORE.filter(i => (!k || i.kind === k) && (!q || (i.name+" "+i.author+" "+i.desc+" "+i.id).toLowerCase().includes(q))
+    && (!upd || (inst[i.id] != null && vcmp(i.version, inst[i.id]) > 0)));
   $("storeSummary").textContent = `· ${list.length} of ${STORE.length}`;
   $("storeGrid").innerHTML = list.slice(0, STORE_SHOW).map(i => {
     const have = inst[i.id];
@@ -556,15 +593,33 @@ function renderStore(){
         <div class="muted" style="font-size:12px;margin-top:3px;max-height:4.2em;overflow:hidden">${H(i.desc)}</div>
         <div class="b">
           ${RPI_OK ? `<button class="act" onclick="storeInstall(${A(i.id)}, this)">Install on PS4</button>` : ""}
-          <a class="ghost btnlink mini" href="${H(i.package)}" target="_blank" rel="noopener noreferrer" style="padding:3px 9px;border-radius:6px">Download .pkg</a>
+          <button class="ghost mini" onclick="storeDownload(${A(i.id)}, this)" title="save the .pkg in your package folder, then send it from the Packages page">Download to PC</button>
+          <a class="ghost btnlink mini" href="${H(i.package)}" target="_blank" rel="noopener noreferrer" style="padding:3px 9px;border-radius:6px">.pkg link</a>
         </div>
-      </div></div>`; }).join("") || "<div class='muted'>nothing matches</div>";
+      </div></div>`; }).join("") || `<div class='muted'>${upd ? (GAMES.length ? "all your homebrew from this store is up to date" : "reading the console's installed apps…") : "nothing matches"}</div>`;
   $("storeMore").classList.toggle("hidden", list.length <= STORE_SHOW);
 }
 function vcmp(a, b){
   const x = String(a||"").match(/\d+/g) || [], y = String(b||"").match(/\d+/g) || [];
   for(let i = 0; i < Math.max(x.length, y.length); i++){ const d = (+x[i]||0) - (+y[i]||0); if(d) return d; }
   return 0;
+}
+let STORE_DL = false;
+async function storeDownload(id, btn){
+  if(STORE_DL){ alert("A download is already running."); return; }
+  STORE_DL = true; btn.disabled = true;
+  const log = $("storeDlLog"); log.classList.remove("hidden"); log.textContent = "starting the download…";
+  let name = id, total = 0;
+  try{
+    await streamJSON("/api/store/download", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id})}, m => {
+      if(m.done && typeof m.done === "object"){ log.textContent = "error: " + (m.done.error || "failed"); return; }
+      if(m.name){ name = m.name; total = m.total || 0; }
+      if(m.got != null && !m.finished) log.textContent = `downloading ${name}: ${SZ(m.got)}` + (total ? ` of ${SZ(total)} (${Math.floor(m.got * 100 / total)}%)` : "");
+      if(m.error) log.textContent = "error: " + m.error;
+      if(m.finished){ log.textContent = `saved ${m.name} (${SZ(m.got)}) to ${m.file}. Send it to the console from the Packages page.`; PKGS = []; }
+    });
+  }catch(e){ log.textContent = "error: " + e; }
+  finally{ STORE_DL = false; btn.disabled = false; }
 }
 async function storeInstall(id, btn){
   if(RPI_TASK != null){ alert("An install is already running (see Packages)."); return; }
@@ -583,7 +638,6 @@ let PLG = null;
 // which console the shown plugin list came from: buttons never act on another one
 const plgWhere = consoleKey;
 const plgStale = () => !PLG || PLG.where !== plgWhere();
-window.view_goldhen = () => { if(plgStale()) loadPlugins(); };
 async function loadPlugins(msg){     // msg: what to show once the list is back (a result, an error)
   const where = plgWhere();
   PLG = null; $("plgRows").innerHTML = ""; $("plgLog").textContent = (msg ? msg + " · " : "") + "reading /data/GoldHEN…";
@@ -633,6 +687,150 @@ async function deletePlugin(name){
   if(!confirm(`Delete ${name} from the console? It's also removed from plugins.ini.`)) return;
   const r = await postJSON("/api/plugins/delete", {target:TARGET, plugin:name});
   loadPlugins(r.ok ? `deleted ${name}` : "error: "+r.error);
+}
+// ---- game patches
+let PAT = null;                         // {where, title, patches}
+window.view_goldhen = () => {
+  const where = consoleKey();
+  (plgStale() ? loadPlugins() : gamesIfEmpty()).then(() => { if(where === consoleKey()) patchGames(); });
+  patchDbInfo();
+};
+async function patchDbInfo(){
+  const r = await api("/api/patches");
+  if(!r.ok){ $("patDb").textContent = "· " + r.error; return; }
+  window.PAT_TITLES = new Set(r.titles);
+  $("patDb").textContent = r.db.have ? `· list from ${new Date(r.db.date*1000).toLocaleDateString()} · ${r.titles.length} games` : "· no patch list yet";
+  $("patDbBtn").textContent = r.db.have ? "Update patch list" : "Download patch list";
+  patchGames();
+}
+function patchGames(){
+  const sel = $("patGame"), keep = sel.value, have = window.PAT_TITLES || new Set();
+  const games = GAMES.filter(g => g.kind === "game" || g.saves).sort((a, b) => (have.has(b.id) - have.has(a.id)) || gameTitle(a.id).localeCompare(gameTitle(b.id)));
+  sel.innerHTML = `<option value="">pick a game…</option>` + games.map(g =>
+    `<option value="${H(g.id)}">${have.has(g.id) ? "● " : ""}${H(gameTitle(g.id))} [${H(g.id)}]${g.version ? " v" + H(g.version) : ""}</option>`).join("");
+  if([...sel.options].some(o => o.value === keep)) sel.value = keep;
+}
+async function patchesRefresh(btn){
+  btn.disabled = true; $("patLog").textContent = "downloading the patch list from GitHub…";
+  const r = await api("/api/patches/refresh", {method:"POST"});
+  btn.disabled = false;
+  $("patLog").textContent = r.ok ? `patch list updated: ${r.games} games (● = has patches)` : "error: " + r.error;
+  await patchDbInfo(); if($("patGame").value) loadPatches();
+}
+async function loadPatches(msg){
+  const id = $("patGame").value, where = consoleKey();
+  PAT = null; $("patRows").innerHTML = ""; $("patInstallBtn").classList.add("hidden");
+  if(!id){ $("patLog").textContent = ""; return; }
+  $("patLog").textContent = (msg ? msg + " · " : "") + "reading the console's patches…";
+  const r = await api(`/api/patches?target=${TARGET}&title=${encodeURIComponent(id)}`);
+  if(where !== consoleKey() || id !== $("patGame").value) return;
+  if(!r.ok){ $("patLog").textContent = "error: " + r.error; return; }
+  PAT = {where, title:id, patches:r.patches};
+  const b = $("patInstallBtn");
+  b.classList.toggle("hidden", !r.in_db || (r.on_console && !r.db_differs));
+  b.textContent = r.on_console ? "Update the console's patches" : "Copy patches to the console";
+  const ver = (GAMES.find(g => g.id === id) || {}).version || "";
+  const notes = [];
+  if(msg) notes.push(msg);
+  if(!r.on_console) notes.push(r.in_db ? "the console has no patches for this game yet: copy them over" : r.db.have ? "no patches for this game in the list" : "download the patch list first");
+  if(r.on_console && !r.plugin) notes.push("game_patch.prx isn't in /data/GoldHEN/plugins: add it and turn it on above, or the patches won't load");
+  if(r.patches.length && !r.verified) notes.push("GoldHEN hasn't made switch files for these yet (it does when the game starts with the plugin)");
+  $("patLog").textContent = notes.join(" · ");
+  $("patRows").innerHTML = r.patches.map(p => `<tr><td><input type="checkbox" ${p.enabled ? "checked" : ""} onchange="setPatch(${A(p.hash)}, this)"></td>
+    <td>${H(p.name)}</td><td class="mono" ${ver && p.app_ver && p.app_ver !== "mask" && p.app_ver !== ver ? `style="color:#c90" title="your game is v${H(ver)}"` : ""}>${H(p.app_ver)}</td>
+    <td class="muted">${H(p.author)}</td><td class="muted">${H(p.note)}</td></tr>`).join("")
+    || (r.on_console ? "<tr><td colspan=5 class='muted'>the patch file has no patches</td></tr>" : "");
+}
+async function patchesInstall(btn){
+  const id = $("patGame").value; if(!id) return;
+  if(!PAT || PAT.where !== consoleKey() || PAT.title !== id){ loadPatches(); return; }
+  btn.disabled = true;
+  const r = await postJSON("/api/patches/install", {target:TARGET, title:id});
+  btn.disabled = false;
+  loadPatches(r.ok ? "patches copied. Tick the ones you want; they apply the next time the game starts" : "error: " + r.error);
+}
+async function setPatch(hash, box){
+  if(!PAT || PAT.where !== consoleKey()){ box.checked = !box.checked; loadPatches(); return; }
+  box.disabled = true;
+  const r = await postJSON("/api/patches/set", {target:TARGET, title:PAT.title, hash, enabled:box.checked});
+  box.disabled = false;
+  if(!r.ok){ box.checked = !box.checked; $("patLog").textContent = "error: " + r.error; return; }
+  $("patLog").textContent = `turned ${box.checked ? "on" : "off"}. Applies the next time the game starts.`;
+}
+// ---- cheat downloads
+let CHR = null;
+async function loadCheatRepo(btn){
+  const where = consoleKey();
+  btn.disabled = true; CHR = null; $("chrRows").innerHTML = ""; $("chrLog").textContent = "loading the cheat list…";
+  await gamesIfEmpty();
+  const ids = GAMES.filter(g => /^[A-Z]{4}\d{5}$/.test(g.id)).map(g => g.id);
+  const r = await api(`/api/cheatrepo?console=1&target=${TARGET}&ids=${ids.join(",")}`);
+  btn.disabled = false;
+  if(where !== consoleKey()) return;
+  if(!r.ok){ $("chrLog").textContent = "error: " + r.error; return; }
+  CHR = {where, items:r.items};
+  $("chrLog").textContent = `${new Set(r.items.map(i => i.id)).size} of your games have cheats (${r.items.length} files; ${r.total} in the repository)`;
+  renderCheatRepo();
+}
+function renderCheatRepo(){
+  if(!CHR) return;
+  const f = $("chrFilter").value.trim().toLowerCase();
+  $("chrRows").innerHTML = CHR.items.filter(i => !f || (gameTitle(i.id) + " " + i.file + " " + i.title).toLowerCase().includes(f)).map(i => {
+    const v = (GAMES.find(g => g.id === i.id) || {}).version || "";
+    const match = v && v === i.version;
+    return `<tr><td>${H(gameTitle(i.id))}</td><td class="mono">${H(i.file)}</td>
+      <td class="mono" ${match ? 'style="color:#3a3"' : ""}>${H(i.version)}</td><td class="mono">${H(v)}</td>
+      <td>${i.on_console ? '<span class="muted">on the console</span> ' : ""}<button class="${match ? "act" : "ghost"} mini" onclick="getCheat(${A(i.file)}, this)">${i.on_console ? "Download again" : "Download"}</button></td></tr>`;
+  }).join("") || "<tr><td colspan=5 class='muted'>no cheats found for your games</td></tr>";
+}
+async function getCheat(file, btn){
+  if(!CHR || CHR.where !== consoleKey()){ $("chrLog").textContent = "the console changed: search again"; return; }
+  btn.disabled = true;
+  const r = await postJSON("/api/cheatrepo/get", {target:TARGET, file});
+  btn.disabled = false;
+  if(!r.ok){ $("chrLog").textContent = "error: " + r.error; return; }
+  const it = CHR.items.find(i => i.file === file); if(it) it.on_console = true;
+  $("chrLog").textContent = `${file} is on the console (${r.mods} cheats)`;
+  renderCheatRepo();
+}
+// ---- trophies
+let TRO = null;
+async function loadTrophies(btn, user){
+  const where = consoleKey();
+  if(TARGET !== "ps4"){ $("troLog").textContent = "the trophy viewer is for the PS4"; return; }
+  btn.disabled = true; $("troUser").disabled = true; TRO = null; $("troRows").innerHTML = ""; $("troLog").textContent = "copying the trophy database from the PS4…";
+  const r = await api("/api/trophies?target=ps4" + (user ? "&user=" + encodeURIComponent(user) : ""));
+  btn.disabled = false; $("troUser").disabled = false;
+  if(where !== consoleKey()) return;
+  if(!r.ok){ $("troLog").textContent = "error: " + r.error; return; }
+  TRO = {where, user:r.user, titles:r.titles};
+  const sel = $("troUser"); sel.classList.remove("hidden"); $("troFilter").classList.remove("hidden");
+  sel.innerHTML = Object.entries(r.users).map(([u, n]) => `<option value="${H(u)}">${H(n)}</option>`).join(""); sel.value = r.user;
+  const sum = k => r.titles.reduce((n, t) => n + (Number(t[k]) || 0), 0);
+  $("troSummary").textContent = `· ${r.titles.length} games · ${sum("unlocked_trophy_num")} of ${sum("trophy_num")} trophies · ${sum("unlocked_platinum_num")} platinum`;
+  $("troLog").textContent = r.note || "click a game to see its trophies";
+  renderTrophies();
+}
+function renderTrophies(){
+  if(!TRO) return;
+  const f = $("troFilter").value.trim().toLowerCase();
+  $("troRows").innerHTML = TRO.titles.filter(t => !f || String(t.title).toLowerCase().includes(f)).map(t => `<tr style="cursor:pointer" onclick="openTrophies(${Number(t.id)}, this)">
+    <td>${H(t.title)} <span class="muted mono">${H(t.trophy_title_id || "")}</span></td>
+    <td><div style="background:var(--line);border-radius:4px;height:8px;width:120px"><div style="background:#4a8;height:8px;border-radius:4px;width:${Math.min(100, Number(t.progress) || 0)}%"></div></div></td>
+    <td>${H(t.unlocked_trophy_num ?? "?")} / ${H(t.trophy_num ?? "?")}</td>
+    <td class="mono">${H(t.unlocked_platinum_num ?? 0)} · ${H(t.unlocked_gold_num ?? 0)} · ${H(t.unlocked_silver_num ?? 0)} · ${H(t.unlocked_bronze_num ?? 0)}</td></tr>`).join("")
+    || "<tr><td colspan=4 class='muted'>no games</td></tr>";
+}
+async function openTrophies(id, tr){
+  if(!TRO) return;
+  const next = tr.nextElementSibling;
+  if(next && next.classList.contains("trolist")){ next.remove(); return; }
+  const r = await api(`/api/trophies/list?user=${encodeURIComponent(TRO.user)}&id=${id}`);
+  const row = document.createElement("tr"); row.className = "trolist";
+  const icon = {platinum:"🏆", gold:"🥇", silver:"🥈", bronze:"🥉"};
+  row.innerHTML = `<td colspan=4>${!r.ok ? "error: " + H(r.error) : r.trophies.map(t =>
+    `<div style="padding:3px 0;${t.unlocked ? "" : "opacity:.55"}">${icon[t.grade] || "·"} <b>${H(t.title)}</b> <span class="muted">${H(t.description || "")}</span>${t.unlocked && t.time_unlocked ? ` <span class="muted mono">${H(String(t.time_unlocked).slice(0, 10))}</span>` : ""}</div>`).join("") || "<span class='muted'>no trophies</span>"}</td>`;
+  tr.after(row);
 }
 // ---- kernel log
 let KLOG = [], KLOG_CTRL = null;
@@ -721,6 +919,9 @@ async function consoleChosen(sel){
       // forget everything read from the old one, so no button acts on it with old IDs.
       // The page being viewed reloads (the switch re-runs its view).
       UPDATES = {}; GAMES = []; SAVES_GAME = null; PLG = null; CAPS_TARGET = null;
+      PAT = null; CHR = null; TRO = null; $("patRows").innerHTML = ""; $("chrRows").innerHTML = ""; $("troRows").innerHTML = "";
+      $("troSummary").textContent = ""; $("troUser").classList.add("hidden");
+      $("patInstallBtn").classList.add("hidden"); $("patGame").innerHTML = `<option value="">pick a game…</option>`; $("patLog").textContent = "";
       $("savesCard").classList.add("hidden"); $("gamesGrid").innerHTML = ""; $("gamesSummary").textContent = "";
     }
     last = where;

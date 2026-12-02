@@ -534,7 +534,17 @@
       </div>
       <div class="card">
         <h2>All save backups <span class="muted">stored in the dashboard's data\backups folder</span></h2>
+        <div class="row"><button class="act" id="bkAllBtn" onclick="backupAllSaves(this)">Back up all saves</button>
+          <span class="muted" id="bkAllLog">every game, every user: one restorable backup per game, plus one zip with all of them</span></div>
         <table><thead><tr><th>Date</th><th>Game</th><th>User</th><th>Size</th><th>Note</th><th></th></tr></thead><tbody id="allBackups"></tbody></table>
+      </div>
+      <div class="card">
+        <h2>Trophies <span class="ps4only">PS4</span> <span class="muted" id="troSummary">read from the PS4's trophy database (read-only)</span></h2>
+        <div class="row"><button class="act" id="troBtn" onclick="loadTrophies(this)">Load trophies</button>
+          <select id="troUser" class="hidden" onchange="loadTrophies($('troBtn'), this.value)"></select>
+          <input type="search" id="troFilter" class="hidden" placeholder="filter games" oninput="renderTrophies()" autocomplete="off"></div>
+        <table><thead><tr><th>Game</th><th>Progress</th><th>Unlocked</th><th title="platinum · gold · silver · bronze">🏆 P · G · S · B</th></tr></thead><tbody id="troRows"></tbody></table>
+        <div class="log" id="troLog"></div>
       </div>
       <div class="card">
         <h2>Automatic save backups <span class="muted" id="abState"></span></h2>
@@ -591,9 +601,11 @@
           <button class="act" id="storeLoadBtn" onclick="loadStore(true)">Load catalog</button>
           <input type="search" id="storeFilter" class="hidden" placeholder="search name, author, description" oninput="renderStore()" style="flex:1;min-width:200px">
           <select id="storeKind" class="hidden" onchange="renderStore()"><option value="">all types</option></select>
+          <label class="hidden" id="storeUpdWrap" style="white-space:nowrap"><input type="checkbox" id="storeUpd" onchange="renderStore()"> only updates for my homebrew</label>
           <span class="muted" id="storeStatus"></span>
           <button class="ghost mini hidden" id="storeSettingsBtn" onclick="document.querySelector('nav button[data-view=settings]').click(); setTimeout(() => $('app_store_source').focus(), 50)">Change the store source</button>
         </div>
+        <div class="log hidden" id="storeDlLog"></div>
         <div class="gamegrid" id="storeGrid"></div>
         <div class="row" style="margin-top:10px"><button class="ghost hidden" id="storeMore" onclick="STORE_SHOW+=60;renderStore()">Show more</button></div>
       </div>
@@ -613,6 +625,27 @@
         <table><thead><tr><th>Plugin</th><th>Size</th><th title="loaded for the game chosen above">On</th><th>Also on for</th><th></th></tr></thead><tbody id="plgRows"></tbody></table>
         <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">plugins.ini as it is on the console</summary><pre id="plgIni"></pre></details>
         <div class="log" id="plgLog"></div>
+      </div>
+      <div class="card">
+        <h2>Game patches <span class="muted" id="patDb"></span></h2>
+        <p class="muted" style="margin-top:-6px">Fixes like 60 FPS, resolution or skip-intro patches, applied by GoldHEN's game_patch plugin when the game starts.
+          The patch list comes from the PS-Game-Patch project on GitHub (downloaded only when you press the button).</p>
+        <div class="row">
+          <button class="ghost" id="patDbBtn" onclick="patchesRefresh(this)" style="padding:8px 14px;border-radius:8px;cursor:pointer">Download patch list</button>
+          <select id="patGame" onchange="loadPatches()" style="min-width:260px"><option value="">pick a game…</option></select>
+          <button class="act hidden" id="patInstallBtn" onclick="patchesInstall(this)">Copy patches to the console</button>
+        </div>
+        <table><thead><tr><th>On</th><th>Patch</th><th>Game version</th><th>Author</th><th>Note</th></tr></thead><tbody id="patRows"></tbody></table>
+        <div class="log" id="patLog"></div>
+      </div>
+      <div class="card">
+        <h2>Cheat downloads <span class="muted">GoldHEN cheat repository on GitHub</span></h2>
+        <p class="muted" style="margin-top:-6px">Cheat files for your installed games, saved to /data/GoldHEN/cheats/json. Use them from GoldHEN's Cheats menu in the game,
+          or load them in PS4Debug → Cheat files. Pick the file that matches your game's version.</p>
+        <div class="row"><button class="act" id="chrBtn" onclick="loadCheatRepo(this)">Find cheats for my games</button>
+          <input type="search" id="chrFilter" placeholder="filter" oninput="renderCheatRepo()" autocomplete="off"></div>
+        <table><thead><tr><th>Game</th><th>File</th><th>Cheat version</th><th>Your version</th><th></th></tr></thead><tbody id="chrRows"></tbody></table>
+        <div class="log" id="chrLog"></div>
       </div>
       <div class="card">
         <h2>Kernel log <span class="muted" id="klogState">live log from the console, read-only</span></h2>
@@ -736,7 +769,7 @@
         <div class="row"><label>Store source</label><input type="text" id="app_store_source" placeholder="https://pkg-zone.com (default)" style="flex:1;min-width:0">
           <span class="muted">where the homebrew catalog (store.db) comes from</span></div>
         <div class="row"><label>Updates</label><input type="checkbox" id="app_check_updates"><span class="muted">check GitHub for a newer release (only sends a request to api.github.com)</span></div>
-        <div class="row"><label>Version</label><span class="mono" id="appVersion"></span><button class="ghost mini" onclick="checkUpdate(true)">Check now</button><span class="muted" id="updStatus"></span></div>
+        <div class="row"><label>Version</label><span class="mono" id="appVersion"></span><button class="ghost mini" onclick="checkUpdate(true)">Check now</button><button class="mini hidden" id="updInstallBtn" onclick="installUpdate(this)">Install update</button><span class="muted" id="updStatus"></span></div>
         <div class="row"><label>Setup</label><button class="ghost mini" onclick="openSetup()">Run first-time setup again</button></div>
       </div>
       <div class="row"><button class="act" onclick="saveSettings()">Save settings</button><span class="log" id="setLog" style="margin:0"></span></div>
@@ -1160,6 +1193,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=41"></script>
+<script src="/static/extras.js?v=44"></script>
 </body>
 </html>
