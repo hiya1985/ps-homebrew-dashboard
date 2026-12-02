@@ -142,7 +142,7 @@ git push origin v1.1.0
 
 ## Changelog
 
-### Unreleased (v1.4.0)
+### [v1.4.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.4.0) (2026-12-01)
 - **File manager:** rename and move, upload several files or whole folders (drag and drop),
   view and edit small text files.
 - **Desktop notifications:** a Windows notification when an automatic backup, a remote
@@ -160,6 +160,10 @@ git push origin v1.1.0
   on the PS4 with Remote Package Installer.
 - **PS5 (etaHEN):** games list, save listing and save backups. Restoring to a PS5 isn't
   enabled yet.
+- **Safer console switching:** switching to another console (saved console, PS4/PS5
+  toggle or a new address in Settings) stops frozen values, clears memory searches,
+  frees the old console's PS4Debug slot, and never lets a page or a running install act
+  on the wrong console.
 
 ### [v1.3.0](https://github.com/hiya1985/ps-homebrew-dashboard/releases/tag/v1.3.0) (2026-12-01)
 - **Windows .exe:** every release now includes `PS-Homebrew-Dashboard-<version>.exe`,
