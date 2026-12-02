@@ -82,8 +82,10 @@ async function checkGameUpdates(btn){
   const games = GAMES.filter(g => /^CUSA\d{5}$/.test(g.id)).map(g => ({id:g.id, version:g.patch_version || g.version}));
   if(!games.length){ $("gamesSummary").textContent = "· no PS4 games to check"; return; }
   btn.disabled = true; btn.textContent = "Checking…";
+  const where = consoleKey();
   try{
     const r = await postJSON("/api/games/updates", {games, target:TARGET});
+    if(where !== consoleKey()) return;             // results for a console we switched away from
     if(!r.ok){ alert("error: " + r.error); return; }
     UPDATES = {...UPDATES, ...r.results}; renderGames();
     const n = Object.values(r.results).filter(u => u.newer).length;
@@ -107,7 +109,8 @@ async function openSaves(id){
   $("savesTitle").textContent = (g.title || id)+" ("+id+")";
   $("savesUsers").innerHTML = "<tr><td colspan=4>loading…</td></tr>"; $("savesBackups").innerHTML = ""; $("savesLog").textContent = "";
   $("savesCard").scrollIntoView({behavior:"smooth", block:"start"});
-  const r = await api("/api/saves?id="+encodeURIComponent(id)+"&target="+TARGET);
+  const where = consoleKey(), r = await api("/api/saves?id="+encodeURIComponent(id)+"&target="+TARGET);
+  if(SAVES_GAME !== g || where !== consoleKey()) return;     // another game or console was picked meanwhile
   if(!r.ok){ $("savesUsers").innerHTML = "<tr><td colspan=4>error: "+H(r.error)+"</td></tr>"; return; }
   $("savesUsers").innerHTML = r.users.map(u => `<tr><td>${H(u.user)} <span class="muted">${H(u.uid)}</span></td>
       <td>${u.saves.map(H).join(", ") || "<span class=muted>none</span>"}</td><td>${SZ(u.size)}</td>
