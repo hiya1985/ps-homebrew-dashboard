@@ -523,19 +523,21 @@ window.view_store = () => {
 async function rpiCheckQuiet(){ const r = await api("/api/rpi/status"); RPI_OK = !!(r.ok && r.available); if(STORE.length) renderStore(); }
 async function loadStore(refresh){
   if(refresh) $("storeStatus").textContent = "downloading the catalog…";
-  $("storeLoadBtn").disabled = true;
+  $("storeLoadBtn").disabled = true; $("storeSettingsBtn").classList.add("hidden");
   try{
-    await gamesIfEmpty();
+    // installed marks come from the console's game list: fetch it alongside, never wait for it
+    gamesIfEmpty().then(() => { if(STORE.length) renderStore(); });
     const r = await api("/api/store" + (refresh ? "?refresh=1" : ""));
-    if(!r.ok){ $("storeStatus").textContent = "error: " + r.error; return; }
+    if(!r.ok){ $("storeStatus").textContent = "error: " + r.error; $("storeSettingsBtn").classList.remove("hidden"); return; }
     STORE_LOADED = true;
     if(!r.loaded){ $("storeStatus").textContent = `press Load catalog to download it from ${r.source}`; return; }
     STORE = r.items; STORE_SHOW = 60;
+    $("storeFilter").classList.remove("hidden"); $("storeKind").classList.remove("hidden");   // only useful once there's a catalog
     const kinds = [...new Set(STORE.map(i => i.kind).filter(Boolean))].sort();
     $("storeKind").innerHTML = `<option value="">all types</option>` + kinds.map(k => `<option>${H(k)}</option>`).join("");
     $("storeStatus").textContent = `catalog from ${r.source}, updated ${r.updated}`;
     renderStore();
-  }finally{ $("storeLoadBtn").disabled = false; $("storeLoadBtn").textContent = "Reload catalog"; }
+  }finally{ $("storeLoadBtn").disabled = false; $("storeLoadBtn").textContent = STORE.length ? "Reload catalog" : "Load catalog"; }
 }
 function renderStore(){
   const q = $("storeFilter").value.trim().toLowerCase(), k = $("storeKind").value;

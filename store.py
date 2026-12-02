@@ -14,6 +14,7 @@ import socket
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -152,6 +153,12 @@ def api_store():
                 return jsonify({"ok": True, "items": [], "source": src, "loaded": False})
             try:
                 _download(f"{src}/store.db", path)
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    return F.err(f"{src} refused the download (HTTP {e.code}): the site is behind a bot check "
+                                 f"that blocks downloads like this one. Enter another store address in "
+                                 f"Settings → Store source.", 502)
+                return F.err(f"couldn't load the catalog from {src}: {e}", 502)
             except Exception as e:
                 return F.err(f"couldn't load the catalog from {src}: {e}", 502)
         try:

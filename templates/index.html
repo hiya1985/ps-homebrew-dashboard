@@ -589,9 +589,10 @@
           <b>Install on PS4</b> makes the console download the package from the store; otherwise download it and use Packages.</p>
         <div class="row">
           <button class="act" id="storeLoadBtn" onclick="loadStore(true)">Load catalog</button>
-          <input type="search" id="storeFilter" placeholder="search name, author, description" oninput="renderStore()" style="flex:1;min-width:200px">
-          <select id="storeKind" onchange="renderStore()"></select>
+          <input type="search" id="storeFilter" class="hidden" placeholder="search name, author, description" oninput="renderStore()" style="flex:1;min-width:200px">
+          <select id="storeKind" class="hidden" onchange="renderStore()"><option value="">all types</option></select>
           <span class="muted" id="storeStatus"></span>
+          <button class="ghost mini hidden" id="storeSettingsBtn" onclick="document.querySelector('nav button[data-view=settings]').click(); setTimeout(() => $('app_store_source').focus(), 50)">Change the store source</button>
         </div>
         <div class="gamegrid" id="storeGrid"></div>
         <div class="row" style="margin-top:10px"><button class="ghost hidden" id="storeMore" onclick="STORE_SHOW+=60;renderStore()">Show more</button></div>
@@ -1159,6 +1160,6 @@ loadConfig().then(()=>{ refreshStatus(); if(window.onConfig) window.onConfig(); 
   <div id="lbMedia"></div>
   <div class="row"><span id="lbInfo"></span><a class="act btnlink mini" id="lbDownload" style="background:var(--accent);color:#fff;border:0;padding:6px 14px">Download</a><button class="ghost" onclick="closeLightbox()" style="padding:6px 14px;border-radius:8px;cursor:pointer">Close</button></div>
 </div>
-<script src="/static/extras.js?v=38"></script>
+<script src="/static/extras.js?v=40"></script>
 </body>
 </html>
